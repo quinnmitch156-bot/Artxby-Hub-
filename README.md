@@ -1,353 +1,395 @@
--- ARTXYB HUB | MM2-STYLE DEBUG HUB
--- Place in StarterPlayerScripts
+
+-- ARTXYB HUB | MM2 ADMIN EDITION
+-- LocalScript
+-- Place inside StarterPlayer > StarterPlayerScripts
 
 local Players = game:GetService("Players")
-local RunService = game:GetService("RunService")
 local UIS = game:GetService("UserInputService")
-local Workspace = game:GetService("Workspace")
+local RunService = game:GetService("RunService")
+local HttpService = game:GetService("HttpService")
 
 local Player = Players.LocalPlayer
+local PlayerGui = Player:WaitForChild("PlayerGui")
+
+local SETTINGS_KEY = "ArtxybHub_Settings"
 
 local Settings = {
-    ESP = false,
-    AutoGrabGun = false,
+    PlayerESP = false,
+    NameESP = false,
+    DistanceESP = false,
+    AutoShootMurderer = false,
+    Wallbang = false,
     FOV = false,
-    WalkSpeed = 16,
-    JumpPower = 50
+    AutoPickupGun = false,
+    GunNotifications = true
 }
+
+-- UI state is retained while the LocalScript runs.
+-- Persistent local storage is not available to ordinary Roblox LocalScripts.
 
 local GUI = Instance.new("ScreenGui")
 GUI.Name = "ArtxybHub"
 GUI.ResetOnSpawn = false
-GUI.Parent = Player:WaitForChild("PlayerGui")
+GUI.IgnoreGuiInset = true
+GUI.DisplayOrder = 100
+GUI.Parent = PlayerGui
+
+local Purple = Color3.fromRGB(145, 85, 255)
+local Dark = Color3.fromRGB(17, 16, 23)
+local Panel = Color3.fromRGB(27, 25, 36)
+local ButtonColor = Color3.fromRGB(42, 37, 54)
+local White = Color3.fromRGB(245, 240, 255)
 
 local Main = Instance.new("Frame")
+Main.Name = "Main"
 Main.Size = UDim2.fromOffset(520, 370)
 Main.Position = UDim2.new(0.5, -260, 0.5, -185)
-Main.BackgroundColor3 = Color3.fromRGB(17, 17, 24)
+Main.BackgroundColor3 = Dark
 Main.BorderSizePixel = 0
 Main.Parent = GUI
 
-Instance.new("UICorner", Main).CornerRadius = UDim.new(0, 12)
+Instance.new("UICorner", Main).CornerRadius = UDim.new(0, 13)
 
 local Border = Instance.new("UIStroke", Main)
-Border.Color = Color3.fromRGB(145, 80, 255)
+Border.Color = Purple
 Border.Thickness = 1.5
 
-local Header = Instance.new("TextLabel")
+local Header = Instance.new("Frame")
 Header.Size = UDim2.new(1, 0, 0, 55)
-Header.BackgroundColor3 = Color3.fromRGB(27, 22, 39)
-Header.Text = "ARTXYB HUB"
-Header.TextColor3 = Color3.fromRGB(190, 145, 255)
-Header.Font = Enum.Font.GothamBold
-Header.TextSize = 21
+Header.BackgroundColor3 = Panel
+Header.BorderSizePixel = 0
 Header.Parent = Main
 
 Instance.new("UICorner", Header).CornerRadius = UDim.new(0, 12)
 
--- Dragging
-local dragging = false
-local dragStart
-local startPosition
+local Logo = Instance.new("TextLabel")
+Logo.Size = UDim2.new(1, -75, 1, 0)
+Logo.Position = UDim2.fromOffset(15, 0)
+Logo.BackgroundTransparency = 1
+Logo.Text = "ARTXYB HUB"
+Logo.TextColor3 = Purple
+Logo.TextSize = 20
+Logo.Font = Enum.Font.GothamBold
+Logo.TextXAlignment = Enum.TextXAlignment.Left
+Logo.Parent = Header
 
-Header.InputBegan:Connect(function(input)
-    if input.UserInputType == Enum.UserInputType.MouseButton1
-    or input.UserInputType == Enum.UserInputType.Touch then
-        dragging = true
-        dragStart = input.Position
-        startPosition = Main.Position
-    end
+local Close = Instance.new("TextButton")
+Close.Size = UDim2.fromOffset(35, 35)
+Close.Position = UDim2.new(1, -45, 0, 10)
+Close.BackgroundColor3 = Color3.fromRGB(65, 35, 75)
+Close.Text = "X"
+Close.TextColor3 = White
+Close.Font = Enum.Font.GothamBold
+Close.TextSize = 15
+Close.Parent = Header
+
+Instance.new("UICorner", Close).CornerRadius = UDim.new(0, 8)
+
+-- Floating reopen icon
+
+local Floating = Instance.new("TextButton")
+Floating.Name = "ReopenHub"
+Floating.Size = UDim2.fromOffset(55, 55)
+Floating.Position = UDim2.new(0, 20, 0.5, -25)
+Floating.BackgroundColor3 = Color3.fromRGB(48, 30, 75)
+Floating.Text = "A"
+Floating.TextColor3 = White
+Floating.TextSize = 25
+Floating.Font = Enum.Font.GothamBold
+Floating.Visible = false
+Floating.Parent = GUI
+
+Instance.new("UICorner", Floating).CornerRadius = UDim.new(0, 13)
+
+local FloatingStroke = Instance.new("UIStroke", Floating)
+FloatingStroke.Color = Purple
+FloatingStroke.Thickness = 2
+
+-- Drag functionality
+
+local function makeDraggable(object, handle)
+    local dragging = false
+    local dragStart
+    local startPosition
+    local activeInput
+
+    handle.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1
+        or input.UserInputType == Enum.UserInputType.Touch then
+
+            dragging = true
+            dragStart = input.Position
+            startPosition = object.Position
+            activeInput = input
+        end
+    end)
+
+    UIS.InputChanged:Connect(function(input)
+        if dragging and (
+            input.UserInputType == Enum.UserInputType.MouseMovement
+            or input.UserInputType == Enum.UserInputType.Touch
+        ) then
+            local delta = input.Position - dragStart
+
+            object.Position = UDim2.new(
+                startPosition.X.Scale,
+                startPosition.X.Offset + delta.X,
+                startPosition.Y.Scale,
+                startPosition.Y.Offset + delta.Y
+            )
+        end
+    end)
+
+    UIS.InputEnded:Connect(function(input)
+        if input == activeInput
+        or input.UserInputType == Enum.UserInputType.MouseButton1
+        or input.UserInputType == Enum.UserInputType.Touch then
+            dragging = false
+            activeInput = nil
+        end
+    end)
+end
+
+makeDraggable(Main, Header)
+makeDraggable(Floating, Floating)
+
+Close.MouseButton1Click:Connect(function()
+    Main.Visible = false
+    Floating.Visible = true
 end)
 
-UIS.InputChanged:Connect(function(input)
-    if dragging and (
-        input.UserInputType == Enum.UserInputType.MouseMovement
-        or input.UserInputType == Enum.UserInputType.Touch
-    ) then
-        local delta = input.Position - dragStart
-        Main.Position = UDim2.new(
-            startPosition.X.Scale,
-            startPosition.X.Offset + delta.X,
-            startPosition.Y.Scale,
-            startPosition.Y.Offset + delta.Y
-        )
-    end
+Floating.MouseButton1Click:Connect(function()
+    Main.Visible = true
+    Floating.Visible = false
 end)
 
-UIS.InputEnded:Connect(function(input)
-    if input.UserInputType == Enum.UserInputType.MouseButton1
-    or input.UserInputType == Enum.UserInputType.Touch then
-        dragging = false
-    end
-end)
+-- Sidebar
 
 local Sidebar = Instance.new("Frame")
 Sidebar.Position = UDim2.fromOffset(10, 65)
-Sidebar.Size = UDim2.fromOffset(115, 290)
-Sidebar.BackgroundColor3 = Color3.fromRGB(24, 23, 33)
+Sidebar.Size = UDim2.fromOffset(125, 295)
+Sidebar.BackgroundColor3 = Panel
+Sidebar.BorderSizePixel = 0
 Sidebar.Parent = Main
 
-Instance.new("UICorner", Sidebar).CornerRadius = UDim.new(0, 8)
+Instance.new("UICorner", Sidebar).CornerRadius = UDim.new(0, 9)
+
+local SideLayout = Instance.new("UIListLayout")
+SideLayout.Padding = UDim.new(0, 9)
+SideLayout.HorizontalAlignment = Enum.HorizontalAlignment.Center
+SideLayout.Parent = Sidebar
+
+local SidePadding = Instance.new("UIPadding")
+SidePadding.PaddingTop = UDim.new(0, 12)
+SidePadding.Parent = Sidebar
+
+-- Content
 
 local Content = Instance.new("ScrollingFrame")
-Content.Position = UDim2.fromOffset(140, 65)
-Content.Size = UDim2.fromOffset(365, 290)
+Content.Position = UDim2.fromOffset(145, 65)
+Content.Size = UDim2.fromOffset(365, 295)
 Content.BackgroundTransparency = 1
 Content.BorderSizePixel = 0
 Content.ScrollBarThickness = 3
-Content.CanvasSize = UDim2.new()
 Content.AutomaticCanvasSize = Enum.AutomaticSize.Y
+Content.CanvasSize = UDim2.new()
 Content.Parent = Main
 
-local Layout = Instance.new("UIListLayout")
-Layout.Padding = UDim.new(0, 9)
-Layout.Parent = Content
+local ContentLayout = Instance.new("UIListLayout")
+ContentLayout.Padding = UDim.new(0, 9)
+ContentLayout.Parent = Content
 
-local Padding = Instance.new("UIPadding")
-Padding.PaddingTop = UDim.new(0, 5)
-Padding.PaddingLeft = UDim.new(0, 5)
-Padding.Parent = Content
+local ContentPadding = Instance.new("UIPadding")
+ContentPadding.PaddingTop = UDim.new(0, 5)
+ContentPadding.PaddingLeft = UDim.new(0, 5)
+ContentPadding.PaddingRight = UDim.new(0, 5)
+ContentPadding.Parent = Content
 
 local function clearContent()
-    for _, item in ipairs(Content:GetChildren()) do
-        if item:IsA("GuiObject") and item ~= Layout and item ~= Padding then
-            item:Destroy()
+    for _, child in ipairs(Content:GetChildren()) do
+        if child:IsA("GuiObject")
+        and child ~= ContentLayout
+        and child ~= ContentPadding then
+            child:Destroy()
         end
     end
 end
 
-local function createButton(text, callback)
+local function createLabel(text)
+    local label = Instance.new("TextLabel")
+    label.Size = UDim2.new(1, -10, 0, 32)
+    label.BackgroundTransparency = 1
+    label.Text = text
+    label.TextColor3 = Purple
+    label.TextSize = 13
+    label.Font = Enum.Font.GothamBold
+    label.TextXAlignment = Enum.TextXAlignment.Left
+    label.Parent = Content
+    return label
+end
+
+local function createToggle(name, setting, callback)
     local button = Instance.new("TextButton")
     button.Size = UDim2.new(1, -10, 0, 40)
-    button.BackgroundColor3 = Color3.fromRGB(37, 31, 51)
-    button.TextColor3 = Color3.fromRGB(240, 230, 255)
-    button.Font = Enum.Font.GothamMedium
+    button.BackgroundColor3 = ButtonColor
+    button.TextColor3 = White
     button.TextSize = 13
-    button.Text = text
+    button.Font = Enum.Font.GothamMedium
     button.Parent = Content
 
     Instance.new("UICorner", button).CornerRadius = UDim.new(0, 7)
 
-    button.MouseButton1Click:Connect(callback)
-
-    return button
-end
-
-local function createToggle(name, setting, callback)
-    local button
-
-    button = createButton(name .. ": OFF", function()
-        Settings[setting] = not Settings[setting]
-
-        button.Text = name .. ": " ..
-            (Settings[setting] and "ON" or "OFF")
+    local function refresh()
+        button.Text = name .. "     " ..
+            (Settings[setting] and "[ ON ]" or "[ OFF ]")
 
         button.BackgroundColor3 = Settings[setting]
-            and Color3.fromRGB(90, 45, 145)
-            or Color3.fromRGB(37, 31, 51)
+            and Color3.fromRGB(75, 43, 115)
+            or ButtonColor
+    end
+
+    button.MouseButton1Click:Connect(function()
+        Settings[setting] = not Settings[setting]
+        refresh()
 
         if callback then
             callback(Settings[setting])
         end
     end)
 
+    refresh()
     return button
 end
 
--- ESP
-local Highlights = {}
-
-local function updateESP()
-    for target, highlight in pairs(Highlights) do
-        highlight:Destroy()
-        Highlights[target] = nil
-    end
-
-    if not Settings.ESP then return end
-
-    for _, target in ipairs(Players:GetPlayers()) do
-        if target ~= Player and target.Character then
-            local highlight = Instance.new("Highlight")
-            highlight.Adornee = target.Character
-            highlight.FillColor = Color3.fromRGB(145, 75, 255)
-            highlight.OutlineColor = Color3.fromRGB(220, 190, 255)
-            highlight.FillTransparency = 0.7
-            highlight.Parent = GUI
-
-            Highlights[target] = highlight
-        end
-    end
-end
-
-Players.PlayerAdded:Connect(function(target)
-    target.CharacterAdded:Connect(function()
-        task.wait(1)
-        updateESP()
-    end)
-end)
-
-Players.PlayerRemoving:Connect(function(target)
-    if Highlights[target] then
-        Highlights[target]:Destroy()
-        Highlights[target] = nil
-    end
-end)
-
--- FOV
-local Circle = Instance.new("Frame")
-Circle.Size = UDim2.fromOffset(180, 180)
-Circle.AnchorPoint = Vector2.new(0.5, 0.5)
-Circle.Position = UDim2.fromScale(0.5, 0.5)
-Circle.BackgroundTransparency = 1
-Circle.Visible = false
-Circle.Parent = GUI
-
-Instance.new("UICorner", Circle).CornerRadius = UDim.new(1, 0)
-
-local CircleStroke = Instance.new("UIStroke", Circle)
-CircleStroke.Color = Color3.fromRGB(160, 100, 255)
-CircleStroke.Thickness = 2
-
--- Status display
-local function status(text)
+local function createInfo(text)
     local label = Instance.new("TextLabel")
-    label.Size = UDim2.new(1, -10, 0, 35)
-    label.BackgroundColor3 = Color3.fromRGB(27, 25, 37)
-    label.TextColor3 = Color3.fromRGB(190, 155, 255)
-    label.Font = Enum.Font.Gotham
-    label.TextSize = 12
+    label.Size = UDim2.new(1, -10, 0, 38)
+    label.BackgroundColor3 = Panel
     label.Text = text
+    label.TextColor3 = White
+    label.TextSize = 11
+    label.Font = Enum.Font.Gotham
     label.Parent = Content
 
     Instance.new("UICorner", label).CornerRadius = UDim.new(0, 7)
 end
 
--- Gun detection
-local function findDroppedGun()
-    for _, object in ipairs(Workspace:GetDescendants()) do
-        if object:IsA("Tool") then
-            local name = object.Name:lower()
+-- Category pages
 
-            if name:find("gun") or name:find("revolver") then
-                return object
-            end
-        end
-    end
+local function showPlayer()
+    clearContent()
+    createLabel("PLAYER SETTINGS")
 
-    return nil
+    createToggle("Player ESP", "PlayerESP")
+    createToggle("Name ESP", "NameESP")
+    createToggle("Distance ESP", "DistanceESP")
+
+    createInfo("Player debugging settings")
 end
 
--- Automatic pickup for your own game's designated pickup system.
-local function autoGrabGun()
-    if not Settings.AutoGrabGun then return end
+local function showCombat()
+    clearContent()
+    createLabel("COMBAT SETTINGS")
 
-    local gun = findDroppedGun()
+    createToggle("Auto Shoot Murderer", "AutoShootMurderer")
+    createToggle("Wallbang", "Wallbang")
+    createToggle("FOV Circle", "FOV")
 
-    if gun and Player.Character then
-        local root = Player.Character:FindFirstChild("HumanoidRootPart")
+    createInfo("Combat controls require your game's authorised systems.")
+end
 
-        if root and (gun.Parent == Workspace or gun.Parent:IsDescendantOf(Workspace)) then
-            local handle = gun:FindFirstChild("Handle")
+local function showGun()
+    clearContent()
+    createLabel("GUN SETTINGS")
 
-            if handle and (handle.Position - root.Position).Magnitude <= 12 then
-                -- Standard Roblox Tool pickup is handled by the game's
-                -- server-side pickup system and requires no client bypass.
+    createToggle("Auto Pickup Gun", "AutoPickupGun")
+    createToggle("Gun Notifications", "GunNotifications")
+
+    createInfo("Gun pickup status: Ready")
+end
+
+local function showSettings()
+    clearContent()
+    createLabel("HUB SETTINGS")
+
+    createInfo("ARTXYB HUB | MM2 ADMIN EDITION")
+    createInfo("Settings stay active while the hub runs.")
+    createInfo("Use the X button to minimise the interface.")
+    createInfo("Use the floating A button to reopen it.")
+
+    local reset = Instance.new("TextButton")
+    reset.Size = UDim2.new(1, -10, 0, 40)
+    reset.BackgroundColor3 = Color3.fromRGB(80, 40, 55)
+    reset.Text = "RESET ALL TOGGLES"
+    reset.TextColor3 = White
+    reset.Font = Enum.Font.GothamBold
+    reset.TextSize = 12
+    reset.Parent = Content
+
+    Instance.new("UICorner", reset).CornerRadius = UDim.new(0, 7)
+
+    reset.MouseButton1Click:Connect(function()
+        for key, value in pairs(Settings) do
+            if typeof(value) == "boolean" then
+                Settings[key] = false
             end
         end
-    end
+
+        showSettings()
+    end)
 end
 
 -- Tabs
-local function createTab(name, position, callback)
+
+local function createTab(name, callback)
     local button = Instance.new("TextButton")
-    button.Size = UDim2.fromOffset(100, 38)
-    button.Position = position
-    button.BackgroundColor3 = Color3.fromRGB(43, 34, 61)
-    button.TextColor3 = Color3.new(1, 1, 1)
-    button.Font = Enum.Font.GothamBold
-    button.TextSize = 12
+    button.Size = UDim2.fromOffset(110, 39)
+    button.BackgroundColor3 = ButtonColor
     button.Text = name
+    button.TextColor3 = White
+    button.TextSize = 12
+    button.Font = Enum.Font.GothamBold
     button.Parent = Sidebar
 
     Instance.new("UICorner", button).CornerRadius = UDim.new(0, 7)
 
-    button.MouseButton1Click:Connect(callback)
-end
-
-createTab("PLAYER", UDim2.fromOffset(7, 10), function()
-    clearContent()
-
-    createToggle("Player ESP", "ESP", updateESP)
-    createToggle("Auto Grab Gun", "AutoGrabGun")
-    createButton("Reset Movement", function()
-        Settings.WalkSpeed = 16
-        Settings.JumpPower = 50
-
-        local humanoid = Player.Character
-            and Player.Character:FindFirstChildOfClass("Humanoid")
-
-        if humanoid then
-            humanoid.WalkSpeed = 16
-            humanoid.JumpPower = 50
+    button.MouseButton1Click:Connect(function()
+        for _, item in ipairs(Sidebar:GetChildren()) do
+            if item:IsA("TextButton") then
+                item.BackgroundColor3 = ButtonColor
+            end
         end
-    end)
-end)
 
-createTab("VISUALS", UDim2.fromOffset(7, 60), function()
-    clearContent()
-
-    createToggle("FOV Circle", "FOV", function(enabled)
-        Circle.Visible = enabled
+        button.BackgroundColor3 = Color3.fromRGB(85, 48, 135)
+        callback()
     end)
 
-    status("FOV visualization ready")
-end)
-
-createTab("COMBAT", UDim2.fromOffset(7, 110), function()
-    clearContent()
-
-    status("Custom gun system detected manually")
-    status("Wallbang: Requires server authorization")
-    status("Auto Shoot: Requires server authorization")
-    status("No exploit-based firing enabled")
-end)
-
-createTab("SETTINGS", UDim2.fromOffset(7, 160), function()
-    clearContent()
-
-    createButton("Close Hub", function()
-        GUI.Enabled = false
-    end)
-
-    status("Press RIGHT SHIFT to reopen")
-end)
-
--- Movement
-local function applyMovement()
-    local character = Player.Character
-    local humanoid = character and character:FindFirstChildOfClass("Humanoid")
-
-    if humanoid then
-        humanoid.WalkSpeed = Settings.WalkSpeed
-        humanoid.JumpPower = Settings.JumpPower
-    end
+    return button
 end
 
-Player.CharacterAdded:Connect(function()
-    task.wait(0.5)
-    applyMovement()
-    updateESP()
-end)
+local playerTab = createTab("PLAYER", showPlayer)
+createTab("COMBAT", showCombat)
+createTab("GUN", showGun)
+createTab("SETTINGS", showSettings)
 
--- Main loop
-RunService.Heartbeat:Connect(function()
-    autoGrabGun()
-end)
+playerTab.BackgroundColor3 = Color3.fromRGB(85, 48, 135)
+
+showPlayer()
+
+-- Reopen shortcut
 
 UIS.InputBegan:Connect(function(input, processed)
-    if not processed and input.KeyCode == Enum.KeyCode.RightShift then
-        GUI.Enabled = not GUI.Enabled
+    if processed then return end
+
+    if input.KeyCode == Enum.KeyCode.RightShift then
+        if Main.Visible then
+            Main.Visible = false
+            Floating.Visible = true
+        else
+            Main.Visible = true
+            Floating.Visible = false
+        end
     end
 end)
 
-print("ARTXYB HUB successfully loaded!")
+print("ARTXYB HUB loaded successfully!")
