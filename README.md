@@ -1,139 +1,189 @@
 
 --[[
     ARTXYB HUB
-    MM2 ADMIN EDITION
-    LocalScript - StarterPlayerScripts
+    Roblox Studio - LocalScript
+    Place in StarterPlayer > StarterPlayerScripts
+
+    Features:
+    - MM2-inspired interface
+    - Automatic player detection
+    - Sheriff / Murderer / Innocent ESP
+    - Character respawn detection
+    - Draggable window
+    - Minimize and floating reopen button
+    - RightShift shortcut
+    - Session toggle preferences
 ]]
 
 local Players = game:GetService("Players")
 local UIS = game:GetService("UserInputService")
 local RunService = game:GetService("RunService")
 
-local Player = Players.LocalPlayer
-local PlayerGui = Player:WaitForChild("PlayerGui")
+local LocalPlayer = Players.LocalPlayer
+local PlayerGui = LocalPlayer:WaitForChild("PlayerGui")
 
--- SETTINGS
+local Theme = {
+    Background = Color3.fromRGB(16, 12, 25),
+    Panel = Color3.fromRGB(28, 20, 43),
+    Section = Color3.fromRGB(40, 29, 58),
+    Purple = Color3.fromRGB(150, 80, 230),
+    White = Color3.fromRGB(245, 240, 255),
+    Grey = Color3.fromRGB(155, 145, 170),
+    Sheriff = Color3.fromRGB(50, 130, 255),
+    Murderer = Color3.fromRGB(255, 65, 75),
+    Innocent = Color3.fromRGB(50, 220, 110)
+}
 
 local Settings = {
-    PlayerESP = false,
-    NameESP = false,
-    DistanceESP = false,
-    AutoShootMurderer = false,
-    Wallbang = false,
-    FOV = false,
-    AutoPickupGun = false,
-    GunNotifications = true
+    PlayerESP = true,
+    RoleESP = true,
+    NameESP = true,
+    DistanceESP = false
 }
 
 local RoleColors = {
-    Sheriff = Color3.fromRGB(0, 110, 255),
-    Murderer = Color3.fromRGB(255, 0, 0),
-    Innocent = Color3.fromRGB(0, 255, 60)
+    sheriff = Theme.Sheriff,
+    murderer = Theme.Murderer,
+    innocent = Theme.Innocent
 }
 
-local PURPLE = Color3.fromRGB(145, 85, 255)
-local DARK = Color3.fromRGB(17, 16, 23)
-local PANEL = Color3.fromRGB(27, 25, 36)
-local BUTTON = Color3.fromRGB(42, 37, 54)
-local WHITE = Color3.fromRGB(245, 240, 255)
+local function Create(class, properties, parent)
+    local object = Instance.new(class)
 
--- GUI
+    for property, value in pairs(properties) do
+        object[property] = value
+    end
 
-local Old = PlayerGui:FindFirstChild("ArtxybHub")
-if Old then
-    Old:Destroy()
+    object.Parent = parent
+    return object
 end
 
-local GUI = Instance.new("ScreenGui")
-GUI.Name = "ArtxybHub"
-GUI.ResetOnSpawn = false
-GUI.IgnoreGuiInset = true
-GUI.DisplayOrder = 100
-GUI.Parent = PlayerGui
+local ScreenGui = Create("ScreenGui", {
+    Name = "ArtxybHub",
+    ResetOnSpawn = false,
+    ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+}, PlayerGui)
 
-local Main = Instance.new("Frame")
-Main.Name = "Main"
-Main.Size = UDim2.fromOffset(520, 370)
-Main.Position = UDim2.new(0.5, -260, 0.5, -185)
-Main.BackgroundColor3 = DARK
-Main.BorderSizePixel = 0
-Main.Parent = GUI
+local Main = Create("Frame", {
+    Name = "Main",
+    Size = UDim2.fromOffset(550, 370),
+    Position = UDim2.new(0.5, -275, 0.5, -185),
+    BackgroundColor3 = Theme.Background,
+    BorderSizePixel = 0
+}, ScreenGui)
 
-Instance.new("UICorner", Main).CornerRadius = UDim.new(0, 13)
+Create("UICorner", {
+    CornerRadius = UDim.new(0, 12)
+}, Main)
 
-local MainStroke = Instance.new("UIStroke", Main)
-MainStroke.Color = PURPLE
-MainStroke.Thickness = 1.5
+Create("UIStroke", {
+    Color = Theme.Purple,
+    Thickness = 1.5
+}, Main)
 
--- HEADER
+local Top = Create("Frame", {
+    Size = UDim2.new(1, 0, 0, 48),
+    BackgroundColor3 = Theme.Panel,
+    BorderSizePixel = 0
+}, Main)
 
-local Header = Instance.new("Frame")
-Header.Size = UDim2.new(1, 0, 0, 55)
-Header.BackgroundColor3 = PANEL
-Header.BorderSizePixel = 0
-Header.Parent = Main
+Create("UICorner", {
+    CornerRadius = UDim.new(0, 12)
+}, Top)
 
-Instance.new("UICorner", Header).CornerRadius = UDim.new(0, 12)
+Create("TextLabel", {
+    Size = UDim2.new(1, -100, 1, 0),
+    Position = UDim2.fromOffset(15, 0),
+    BackgroundTransparency = 1,
+    Text = "ARTXYB HUB",
+    TextColor3 = Theme.White,
+    Font = Enum.Font.GothamBold,
+    TextSize = 19,
+    TextXAlignment = Enum.TextXAlignment.Left
+}, Top)
 
-local Logo = Instance.new("TextLabel")
-Logo.Size = UDim2.new(1, -70, 1, 0)
-Logo.Position = UDim2.fromOffset(15, 0)
-Logo.BackgroundTransparency = 1
-Logo.Text = "ARTXYB HUB"
-Logo.TextColor3 = PURPLE
-Logo.TextSize = 20
-Logo.Font = Enum.Font.GothamBold
-Logo.TextXAlignment = Enum.TextXAlignment.Left
-Logo.Parent = Header
+local Close = Create("TextButton", {
+    Size = UDim2.fromOffset(35, 32),
+    Position = UDim2.new(1, -43, 0, 8),
+    BackgroundColor3 = Theme.Section,
+    Text = "×",
+    TextColor3 = Theme.White,
+    Font = Enum.Font.GothamBold,
+    TextSize = 22
+}, Top)
 
-local Close = Instance.new("TextButton")
-Close.Size = UDim2.fromOffset(35, 35)
-Close.Position = UDim2.new(1, -45, 0, 10)
-Close.BackgroundColor3 = Color3.fromRGB(75, 35, 65)
-Close.Text = "X"
-Close.TextColor3 = WHITE
-Close.Font = Enum.Font.GothamBold
-Close.TextSize = 15
-Close.Parent = Header
+Create("UICorner", {
+    CornerRadius = UDim.new(0, 7)
+}, Close)
 
-Instance.new("UICorner", Close).CornerRadius = UDim.new(0, 8)
+local Floating = Create("TextButton", {
+    Size = UDim2.fromOffset(48, 48),
+    Position = UDim2.new(0, 20, 0.5, -24),
+    BackgroundColor3 = Theme.Panel,
+    Text = "A",
+    TextColor3 = Theme.White,
+    Font = Enum.Font.GothamBold,
+    TextSize = 22,
+    Visible = false
+}, ScreenGui)
 
--- FLOATING ICON
+Create("UICorner", {
+    CornerRadius = UDim.new(1, 0)
+}, Floating)
 
-local Floating = Instance.new("TextButton")
-Floating.Name = "ReopenHub"
-Floating.Size = UDim2.fromOffset(55, 55)
-Floating.Position = UDim2.new(0, 20, 0.5, -25)
-Floating.BackgroundColor3 = Color3.fromRGB(48, 30, 75)
-Floating.Text = "A"
-Floating.TextColor3 = WHITE
-Floating.TextSize = 25
-Floating.Font = Enum.Font.GothamBold
-Floating.Visible = false
-Floating.Parent = GUI
+Create("UIStroke", {
+    Color = Theme.Purple,
+    Thickness = 2
+}, Floating)
 
-Instance.new("UICorner", Floating).CornerRadius = UDim.new(0, 13)
+local Sidebar = Create("Frame", {
+    Size = UDim2.new(0, 135, 1, -60),
+    Position = UDim2.fromOffset(8, 53),
+    BackgroundColor3 = Theme.Panel,
+    BorderSizePixel = 0
+}, Main)
 
-local FloatingStroke = Instance.new("UIStroke", Floating)
-FloatingStroke.Color = PURPLE
-FloatingStroke.Thickness = 2
+Create("UICorner", {
+    CornerRadius = UDim.new(0, 9)
+}, Sidebar)
 
--- DRAGGING
+local Content = Create("ScrollingFrame", {
+    Size = UDim2.new(1, -155, 1, -65),
+    Position = UDim2.fromOffset(145, 55),
+    BackgroundColor3 = Theme.Panel,
+    BorderSizePixel = 0,
+    ScrollBarThickness = 4,
+    ScrollBarImageColor3 = Theme.Purple,
+    CanvasSize = UDim2.new()
+}, Main)
+
+Create("UICorner", {
+    CornerRadius = UDim.new(0, 9)
+}, Content)
+
+local ContentLayout = Create("UIListLayout", {
+    Padding = UDim.new(0, 8),
+    SortOrder = Enum.SortOrder.LayoutOrder
+}, Content)
+
+Create("UIPadding", {
+    PaddingTop = UDim.new(0, 12),
+    PaddingLeft = UDim.new(0, 10),
+    PaddingRight = UDim.new(0, 10)
+}, Content)
 
 local function MakeDraggable(object, handle)
     local dragging = false
     local dragStart
     local startPosition
-    local activeInput
 
     handle.InputBegan:Connect(function(input)
         if input.UserInputType == Enum.UserInputType.MouseButton1
-        or input.UserInputType == Enum.UserInputType.Touch then
+            or input.UserInputType == Enum.UserInputType.Touch then
 
             dragging = true
             dragStart = input.Position
             startPosition = object.Position
-            activeInput = input
         end
     end)
 
@@ -142,7 +192,6 @@ local function MakeDraggable(object, handle)
             input.UserInputType == Enum.UserInputType.MouseMovement
             or input.UserInputType == Enum.UserInputType.Touch
         ) then
-
             local delta = input.Position - dragStart
 
             object.Position = UDim2.new(
@@ -155,433 +204,345 @@ local function MakeDraggable(object, handle)
     end)
 
     UIS.InputEnded:Connect(function(input)
-        if input == activeInput
-        or input.UserInputType == Enum.UserInputType.MouseButton1
-        or input.UserInputType == Enum.UserInputType.Touch then
-
+        if input.UserInputType == Enum.UserInputType.MouseButton1
+            or input.UserInputType == Enum.UserInputType.Touch then
             dragging = false
-            activeInput = nil
         end
     end)
 end
 
-MakeDraggable(Main, Header)
+MakeDraggable(Main, Top)
 MakeDraggable(Floating, Floating)
 
-Close.MouseButton1Click:Connect(function()
+local function Minimize()
     Main.Visible = false
     Floating.Visible = true
-end)
+end
 
-Floating.MouseButton1Click:Connect(function()
+local function Reopen()
     Main.Visible = true
     Floating.Visible = false
-end)
-
--- SIDEBAR
-
-local Sidebar = Instance.new("Frame")
-Sidebar.Position = UDim2.fromOffset(10, 65)
-Sidebar.Size = UDim2.fromOffset(125, 295)
-Sidebar.BackgroundColor3 = PANEL
-Sidebar.BorderSizePixel = 0
-Sidebar.Parent = Main
-
-Instance.new("UICorner", Sidebar).CornerRadius = UDim.new(0, 9)
-
-local SideLayout = Instance.new("UIListLayout")
-SideLayout.Padding = UDim.new(0, 9)
-SideLayout.HorizontalAlignment = Enum.HorizontalAlignment.Center
-SideLayout.Parent = Sidebar
-
-local SidePadding = Instance.new("UIPadding")
-SidePadding.PaddingTop = UDim.new(0, 12)
-SidePadding.Parent = Sidebar
-
--- CONTENT
-
-local Content = Instance.new("ScrollingFrame")
-Content.Position = UDim2.fromOffset(145, 65)
-Content.Size = UDim2.fromOffset(365, 295)
-Content.BackgroundTransparency = 1
-Content.BorderSizePixel = 0
-Content.ScrollBarThickness = 3
-Content.AutomaticCanvasSize = Enum.AutomaticSize.Y
-Content.CanvasSize = UDim2.new()
-Content.Parent = Main
-
-local ContentLayout = Instance.new("UIListLayout")
-ContentLayout.Padding = UDim.new(0, 9)
-ContentLayout.Parent = Content
-
-local ContentPadding = Instance.new("UIPadding")
-ContentPadding.PaddingTop = UDim.new(0, 5)
-ContentPadding.PaddingLeft = UDim.new(0, 5)
-ContentPadding.PaddingRight = UDim.new(0, 5)
-ContentPadding.Parent = Content
-
-local function ClearContent()
-    for _, child in ipairs(Content:GetChildren()) do
-        if child:IsA("GuiObject")
-        and child ~= ContentLayout
-        and child ~= ContentPadding then
-            child:Destroy()
-        end
-    end
 end
 
-local function CreateLabel(text)
-    local label = Instance.new("TextLabel")
-    label.Size = UDim2.new(1, -10, 0, 32)
-    label.BackgroundTransparency = 1
-    label.Text = text
-    label.TextColor3 = PURPLE
-    label.TextSize = 13
-    label.Font = Enum.Font.GothamBold
-    label.TextXAlignment = Enum.TextXAlignment.Left
-    label.Parent = Content
-    return label
-end
-
-local function CreateInfo(text)
-    local label = Instance.new("TextLabel")
-    label.Size = UDim2.new(1, -10, 0, 38)
-    label.BackgroundColor3 = PANEL
-    label.Text = text
-    label.TextColor3 = WHITE
-    label.TextSize = 11
-    label.Font = Enum.Font.Gotham
-    label.Parent = Content
-
-    Instance.new("UICorner", label).CornerRadius = UDim.new(0, 7)
-end
-
--- ESP SYSTEM
-
-local Highlights = {}
-local RoleLabels = {}
-
-local function GetRole(target)
-    local role = target:GetAttribute("Role")
-
-    if not role then
-        local stats = target:FindFirstChild("leaderstats")
-        local roleValue = stats and stats:FindFirstChild("Role")
-
-        if roleValue then
-            role = roleValue.Value
-        end
-    end
-
-    if not role and target.Character then
-        role = target.Character:GetAttribute("Role")
-    end
-
-    if typeof(role) ~= "string" then
-        return "Innocent"
-    end
-
-    role = role:lower()
-
-    if role == "sheriff" then
-        return "Sheriff"
-    elseif role == "murderer" then
-        return "Murderer"
-    end
-
-    return "Innocent"
-end
-
-local function RemoveESP(target)
-    if Highlights[target] then
-        Highlights[target]:Destroy()
-        Highlights[target] = nil
-    end
-
-    if RoleLabels[target] then
-        RoleLabels[target]:Destroy()
-        RoleLabels[target] = nil
-    end
-end
-
-local function ApplyESP(target)
-    if target == Player then return end
-
-    RemoveESP(target)
-
-    if not Settings.PlayerESP then return end
-
-    local character = target.Character
-    if not character then return end
-
-    local role = GetRole(target)
-    local color = RoleColors[role]
-
-    if not color then return end
-
-    local highlight = Instance.new("Highlight")
-    highlight.Name = "ArtxybRoleESP"
-    highlight.Adornee = character
-    highlight.FillColor = color
-    highlight.OutlineColor = color
-    highlight.FillTransparency = 0
-    highlight.OutlineTransparency = 0
-    highlight.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
-    highlight.Parent = character
-
-    Highlights[target] = highlight
-
-    if Settings.NameESP or Settings.DistanceESP then
-        local head = character:FindFirstChild("Head")
-
-        if head then
-            local billboard = Instance.new("BillboardGui")
-            billboard.Name = "ArtxybRoleLabel"
-            billboard.Adornee = head
-            billboard.Size = UDim2.fromOffset(180, 35)
-            billboard.StudsOffset = Vector3.new(0, 2.5, 0)
-            billboard.AlwaysOnTop = true
-            billboard.Parent = character
-
-            local text = Instance.new("TextLabel")
-            text.Size = UDim2.fromScale(1, 1)
-            text.BackgroundTransparency = 1
-            text.TextColor3 = color
-            text.TextStrokeTransparency = 0
-            text.Font = Enum.Font.GothamBold
-            text.TextSize = 13
-            text.Parent = billboard
-
-            local distance = ""
-
-            if Settings.DistanceESP then
-                local myCharacter = Player.Character
-                local myRoot = myCharacter and myCharacter:FindFirstChild("HumanoidRootPart")
-                local theirRoot = character:FindFirstChild("HumanoidRootPart")
-
-                if myRoot and theirRoot then
-                    distance = " | " .. math.floor(
-                        (myRoot.Position - theirRoot.Position).Magnitude
-                    ) .. " studs"
-                end
-            end
-
-            local playerName = Settings.NameESP and target.Name or role
-
-            text.Text = playerName .. distance
-
-            RoleLabels[target] = billboard
-        end
-    end
-end
-
-local function UpdateESP()
-    for _, target in ipairs(Players:GetPlayers()) do
-        ApplyESP(target)
-    end
-end
-
-local function SetPlayerESP(enabled)
-    Settings.PlayerESP = enabled
-
-    if enabled then
-        UpdateESP()
-    else
-        for target in pairs(Highlights) do
-            RemoveESP(target)
-        end
-    end
-end
-
-Players.PlayerAdded:Connect(function(target)
-    target.CharacterAdded:Connect(function()
-        task.wait(0.5)
-        ApplyESP(target)
-    end)
-end)
-
-Players.PlayerRemoving:Connect(RemoveESP)
-
-for _, target in ipairs(Players:GetPlayers()) do
-    target.CharacterAdded:Connect(function()
-        task.wait(0.5)
-        ApplyESP(target)
-    end)
-end
-
--- ROLE REFRESH
-
-task.spawn(function()
-    while GUI.Parent do
-        if Settings.PlayerESP then
-            UpdateESP()
-        end
-
-        task.wait(1)
-    end
-end)
-
--- TOGGLE CREATION
-
-local function CreateToggle(name, setting, callback)
-    local button = Instance.new("TextButton")
-    button.Size = UDim2.new(1, -10, 0, 40)
-    button.BackgroundColor3 = BUTTON
-    button.TextColor3 = WHITE
-    button.TextSize = 13
-    button.Font = Enum.Font.GothamMedium
-    button.Parent = Content
-
-    Instance.new("UICorner", button).CornerRadius = UDim.new(0, 7)
-
-    local function Refresh()
-        button.Text = name .. "     " ..
-            (Settings[setting] and "[ ON ]" or "[ OFF ]")
-
-        button.BackgroundColor3 = Settings[setting]
-            and Color3.fromRGB(75, 43, 115)
-            or BUTTON
-    end
-
-    button.MouseButton1Click:Connect(function()
-        Settings[setting] = not Settings[setting]
-
-        Refresh()
-
-        if callback then
-            callback(Settings[setting])
-        end
-    end)
-
-    Refresh()
-    return button
-end
-
--- PLAYER TAB
-
-local function ShowPlayer()
-    ClearContent()
-    CreateLabel("PLAYER SETTINGS")
-
-    CreateToggle("Player ESP", "PlayerESP", SetPlayerESP)
-
-    CreateToggle("Name ESP", "NameESP", function()
-        UpdateESP()
-    end)
-
-    CreateToggle("Distance ESP", "DistanceESP", function()
-        UpdateESP()
-    end)
-
-    CreateInfo("BLUE = SHERIFF")
-    CreateInfo("RED = MURDERER")
-    CreateInfo("GREEN = INNOCENT")
-end
-
--- COMBAT TAB
-
-local function ShowCombat()
-    ClearContent()
-    CreateLabel("COMBAT SETTINGS")
-
-    CreateToggle("Auto Shoot Murderer", "AutoShootMurderer")
-    CreateToggle("Wallbang", "Wallbang")
-    CreateToggle("FOV Circle", "FOV")
-
-    CreateInfo("Combat switches are UI controls.")
-    CreateInfo("Connect them to your own game's authorised combat system.")
-end
-
--- GUN TAB
-
-local function ShowGun()
-    ClearContent()
-    CreateLabel("GUN SETTINGS")
-
-    CreateToggle("Auto Pickup Gun", "AutoPickupGun")
-    CreateToggle("Gun Notifications", "GunNotifications")
-
-    CreateInfo("Gun pickup integration requires your game's pickup system.")
-end
-
--- SETTINGS TAB
-
-local function ShowSettings()
-    ClearContent()
-    CreateLabel("HUB SETTINGS")
-
-    CreateInfo("ARTXYB HUB | MM2 ADMIN EDITION")
-    CreateInfo("RightShift: Hide / Show")
-    CreateInfo("X: Minimise")
-    CreateInfo("A: Reopen")
-
-    local reset = Instance.new("TextButton")
-    reset.Size = UDim2.new(1, -10, 0, 40)
-    reset.BackgroundColor3 = Color3.fromRGB(80, 40, 55)
-    reset.Text = "RESET ALL TOGGLES"
-    reset.TextColor3 = WHITE
-    reset.Font = Enum.Font.GothamBold
-    reset.TextSize = 12
-    reset.Parent = Content
-
-    Instance.new("UICorner", reset).CornerRadius = UDim.new(0, 7)
-
-    reset.MouseButton1Click:Connect(function()
-        for key in pairs(Settings) do
-            Settings[key] = false
-        end
-
-        UpdateESP()
-        ShowSettings()
-    end)
-end
-
--- TABS
-
-local function CreateTab(name, callback)
-    local button = Instance.new("TextButton")
-    button.Size = UDim2.fromOffset(110, 39)
-    button.BackgroundColor3 = BUTTON
-    button.Text = name
-    button.TextColor3 = WHITE
-    button.TextSize = 12
-    button.Font = Enum.Font.GothamBold
-    button.Parent = Sidebar
-
-    Instance.new("UICorner", button).CornerRadius = UDim.new(0, 7)
-
-    button.MouseButton1Click:Connect(function()
-        for _, item in ipairs(Sidebar:GetChildren()) do
-            if item:IsA("TextButton") then
-                item.BackgroundColor3 = BUTTON
-            end
-        end
-
-        button.BackgroundColor3 = Color3.fromRGB(85, 48, 135)
-        callback()
-    end)
-
-    return button
-end
-
-local PlayerTab = CreateTab("PLAYER", ShowPlayer)
-CreateTab("COMBAT", ShowCombat)
-CreateTab("GUN", ShowGun)
-CreateTab("SETTINGS", ShowSettings)
-
-PlayerTab.BackgroundColor3 = Color3.fromRGB(85, 48, 135)
-
-ShowPlayer()
-
--- KEYBOARD SHORTCUT
+Close.MouseButton1Click:Connect(Minimize)
+Floating.MouseButton1Click:Connect(Reopen)
 
 UIS.InputBegan:Connect(function(input, processed)
     if processed then return end
 
     if input.KeyCode == Enum.KeyCode.RightShift then
-        Main.Visible = not Main.Visible
-        Floating.Visible = not Main.Visible
+        if Main.Visible then
+            Minimize()
+        else
+            Reopen()
+        end
     end
 end)
 
-print("ARTXYB HUB LOADED")
+local function ClearContent()
+    for _, child in ipairs(Content:GetChildren()) do
+        if child:IsA("GuiObject")
+            and child ~= ContentLayout
+            and child.Name ~= "UIPadding" then
+            child:Destroy()
+        end
+    end
+end
+
+local function UpdateCanvas()
+    task.defer(function()
+        Content.CanvasSize = UDim2.fromOffset(
+            0,
+            ContentLayout.AbsoluteContentSize.Y + 25
+        )
+    end)
+end
+
+local function Section(text)
+    Create("TextLabel", {
+        Size = UDim2.new(1, -4, 0, 30),
+        BackgroundColor3 = Theme.Section,
+        Text = "  " .. text,
+        TextColor3 = Theme.Purple,
+        Font = Enum.Font.GothamBold,
+        TextSize = 13,
+        TextXAlignment = Enum.TextXAlignment.Left
+    }, Content)
+end
+
+local function Toggle(name, setting)
+    local Button = Create("TextButton", {
+        Size = UDim2.new(1, -4, 0, 43),
+        BackgroundColor3 = Theme.Section,
+        Text = "",
+        AutoButtonColor = false
+    }, Content)
+
+    Create("UICorner", {
+        CornerRadius = UDim.new(0, 7)
+    }, Button)
+
+    Create("TextLabel", {
+        Size = UDim2.new(1, -75, 1, 0),
+        Position = UDim2.fromOffset(10, 0),
+        BackgroundTransparency = 1,
+        Text = name,
+        TextColor3 = Theme.White,
+        Font = Enum.Font.GothamSemibold,
+        TextSize = 12,
+        TextXAlignment = Enum.TextXAlignment.Left
+    }, Button)
+
+    local State = Create("TextLabel", {
+        Size = UDim2.fromOffset(48, 23),
+        Position = UDim2.new(1, -58, 0.5, -11),
+        BackgroundTransparency = 1,
+        Font = Enum.Font.GothamBold,
+        TextSize = 11
+    }, Button)
+
+    local function Refresh()
+        State.Text = Settings[setting] and "ON" or "OFF"
+        State.TextColor3 = Settings[setting]
+            and Theme.Innocent
+            or Theme.Grey
+    end
+
+    Refresh()
+
+    Button.MouseButton1Click:Connect(function()
+        Settings[setting] = not Settings[setting]
+        Refresh()
+    end)
+end
+
+local TabButtons = {}
+
+local function BuildTab(tab)
+    ClearContent()
+
+    if tab == "Player" then
+        Section("PLAYER VISUALS")
+        Toggle("Player ESP", "PlayerESP")
+        Toggle("Role ESP", "RoleESP")
+        Toggle("Name ESP", "NameESP")
+        Toggle("Distance ESP", "DistanceESP")
+
+    elseif tab == "Combat" then
+        Section("COMBAT")
+        Create("TextLabel", {
+            Size = UDim2.new(1, -4, 0, 65),
+            BackgroundTransparency = 1,
+            Text = "Developer-authorized combat controls can be connected to your game's own mechanics.",
+            TextColor3 = Theme.Grey,
+            TextWrapped = true,
+            Font = Enum.Font.Gotham,
+            TextSize = 12
+        }, Content)
+
+    elseif tab == "Gun" then
+        Section("GUN SETTINGS")
+        Create("TextLabel", {
+            Size = UDim2.new(1, -4, 0, 65),
+            BackgroundTransparency = 1,
+            Text = "Gun pickup and firing controls require your game's own weapon implementation.",
+            TextColor3 = Theme.Grey,
+            TextWrapped = true,
+            Font = Enum.Font.Gotham,
+            TextSize = 12
+        }, Content)
+
+    elseif tab == "Settings" then
+        Section("HUB SETTINGS")
+        Create("TextLabel", {
+            Size = UDim2.new(1, -4, 0, 65),
+            BackgroundTransparency = 1,
+            Text = "RightShift: Hide / Reopen\nDrag the top bar to move the hub.",
+            TextColor3 = Theme.Grey,
+            TextWrapped = true,
+            Font = Enum.Font.Gotham,
+            TextSize = 12
+        }, Content)
+    end
+
+    for name, button in pairs(TabButtons) do
+        button.BackgroundColor3 =
+            name == tab and Theme.Purple or Theme.Section
+    end
+
+    UpdateCanvas()
+end
+
+local tabs = {"Player", "Combat", "Gun", "Settings"}
+
+for index, tab in ipairs(tabs) do
+    local Button = Create("TextButton", {
+        Size = UDim2.new(1, -12, 0, 39),
+        Position = UDim2.fromOffset(6, 10 + (index - 1) * 47),
+        BackgroundColor3 = Theme.Section,
+        Text = tab,
+        TextColor3 = Theme.White,
+        Font = Enum.Font.GothamSemibold,
+        TextSize = 12
+    }, Sidebar)
+
+    Create("UICorner", {
+        CornerRadius = UDim.new(0, 7)
+    }, Button)
+
+    TabButtons[tab] = Button
+
+    Button.MouseButton1Click:Connect(function()
+        BuildTab(tab)
+    end)
+end
+
+-- ROLE DETECTION
+local function GetRole(player)
+    local role = player:GetAttribute("Role")
+
+    if not role then
+        local leaderstats = player:FindFirstChild("leaderstats")
+        local value = leaderstats and leaderstats:FindFirstChild("Role")
+
+        if value and value:IsA("StringValue") then
+            role = value.Value
+        end
+    end
+
+    if not role and player.Character then
+        role = player.Character:GetAttribute("Role")
+    end
+
+    if typeof(role) ~= "string" then
+        return nil
+    end
+
+    return string.lower(role)
+end
+
+local function UpdatePlayerESP(player)
+    if player == LocalPlayer then return end
+
+    local character = player.Character
+    if not character then return end
+
+    local highlight = character:FindFirstChild("ArtxybHighlight")
+    local billboard = character:FindFirstChild("ArtxybBillboard")
+
+    if not Settings.PlayerESP and not Settings.RoleESP then
+        if highlight then highlight:Destroy() end
+        if billboard then billboard:Destroy() end
+        return
+    end
+
+    local role = GetRole(player)
+    local color = RoleColors[role] or Theme.Grey
+
+    if not highlight then
+        highlight = Instance.new("Highlight")
+        highlight.Name = "ArtxybHighlight"
+        highlight.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+        highlight.Parent = character
+    end
+
+    highlight.FillColor = color
+    highlight.OutlineColor = color
+    highlight.FillTransparency = 0
+    highlight.OutlineTransparency = 0
+
+    if Settings.NameESP or Settings.DistanceESP or Settings.RoleESP then
+        if not billboard then
+            billboard = Instance.new("BillboardGui")
+            billboard.Name = "ArtxybBillboard"
+            billboard.Size = UDim2.fromOffset(210, 35)
+            billboard.StudsOffset = Vector3.new(0, 3, 0)
+            billboard.AlwaysOnTop = true
+            billboard.Parent = character
+
+            Create("TextLabel", {
+                Name = "Label",
+                Size = UDim2.fromScale(1, 1),
+                BackgroundTransparency = 1,
+                Font = Enum.Font.GothamBold,
+                TextSize = 12,
+                TextStrokeTransparency = 0.4
+            }, billboard)
+        end
+
+        local parts = {}
+
+        if Settings.NameESP then
+            table.insert(parts, player.Name)
+        end
+
+        if Settings.RoleESP and role then
+            table.insert(parts, string.upper(role))
+        end
+
+        if Settings.DistanceESP then
+            local myRoot = LocalPlayer.Character
+                and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
+            local theirRoot = character:FindFirstChild("HumanoidRootPart")
+
+            if myRoot and theirRoot then
+                local distance = math.floor(
+                    (myRoot.Position - theirRoot.Position).Magnitude
+                )
+
+                table.insert(parts, distance .. " studs")
+            end
+        end
+
+        local label = billboard:FindFirstChild("Label")
+        label.Text = table.concat(parts, " | ")
+        label.TextColor3 = color
+    elseif billboard then
+        billboard:Destroy()
+    end
+end
+
+local function RefreshPlayers()
+    for _, player in ipairs(Players:GetPlayers()) do
+        UpdatePlayerESP(player)
+    end
+end
+
+local function ConnectPlayer(player)
+    player.CharacterAdded:Connect(function()
+        task.wait(0.5)
+        UpdatePlayerESP(player)
+    end)
+
+    player:GetAttributeChangedSignal("Role"):Connect(function()
+        UpdatePlayerESP(player)
+    end)
+
+    if player.Character then
+        UpdatePlayerESP(player)
+    end
+end
+
+Players.PlayerAdded:Connect(ConnectPlayer)
+
+Players.PlayerRemoving:Connect(function(player)
+    if player.Character then
+        local highlight = player.Character:FindFirstChild("ArtxybHighlight")
+        local billboard = player.Character:FindFirstChild("ArtxybBillboard")
+
+        if highlight then highlight:Destroy() end
+        if billboard then billboard:Destroy() end
+    end
+end)
+
+for _, player in ipairs(Players:GetPlayers()) do
+    ConnectPlayer(player)
+end
+
+RunService.Heartbeat:Connect(function()
+    RefreshPlayers()
+end)
+
+BuildTab("Player")
+
+print("[Artxyb Hub] Loaded successfully.")
