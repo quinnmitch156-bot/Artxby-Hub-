@@ -22,6 +22,7 @@ local Config = {
     ShotLead = 0.1,          -- seconds of target velocity to add, untuned
     WallbangStandoff = 3,    -- studs from the target to the spoofed origin, untuned
     PickupCooldown = 1.5,
+    AlertRadius = 40,        -- studs
     SafeHeight = 250,        -- studs above where you turn the safe spot on, untuned
     ShootMethod = 1,         -- 1 VIM, 2 VIM with GUI inset, 3 mouse1click, 4 Activate
     WalkSpeed = 24,
@@ -915,6 +916,8 @@ local murdererTab = addTab("Murderer", red)
 local sheriffTab = addTab("Sheriff / Hero", blue)
 local esp = addTab("ESP", teal)
 local movement = addTab("Movement", gold)
+local tp = addTab("Teleport", Color3.fromRGB(90, 200, 90))
+local defense = addTab("Defense", Color3.fromRGB(70, 210, 230))
 local settings = addTab("Settings", grey)
 
 local flingTab = addTab("Fling Player", Color3.fromRGB(255, 130, 60))
@@ -945,7 +948,7 @@ local flingLabel = row(home, "TextLabel", "Fling: not used yet", 46)
 
 addToggle(murdererTab, "Kill all", "KillAll")
 addButton(murdererTab, "Fling sheriff / hero", function() fling("Sheriff") end)
-addButton(murdererTab, "Teleport to sheriff / hero", function() teleportToRole("Sheriff") end)
+addButton(tp, "Teleport to sheriff / hero", function() teleportToRole("Sheriff") end)
 
 addToggle(sheriffTab, "Auto shoot murderer", "AutoShoot")
 addToggle(sheriffTab, "Wallbang", "Wallbang")
@@ -961,8 +964,8 @@ captureButton = addButton(sheriffTab, "Capture shot (then shoot once)", function
     captureButton.Text = "Capture: " .. startCapture()
 end)
 addButton(sheriffTab, "Fling murderer", function() fling("Murderer") end)
-addButton(sheriffTab, "Teleport to murderer", function() teleportToRole("Murderer") end)
-addButton(sheriffTab, "Teleport to dropped gun", function()
+addButton(tp, "Teleport to murderer", function() teleportToRole("Murderer") end)
+addButton(tp, "Teleport to dropped gun", function()
     local part = dropPart()
     if part then teleport(part.CFrame) end
 end)
@@ -982,18 +985,18 @@ end)
 addToggle(movement, "Fly (WASD, Space, LCtrl)", "Fly", function(on)
     if not on then stopFly() end
 end)
-addToggle(movement, "Invisible", "Invisible", function(on)
+addToggle(defense, "Invisible", "Invisible", function(on)
     if not on then unhide() end
 end)
-addToggle(movement, "Anti-kill (auto evade)", "Invincible")
-addToggle(movement, "Safe spot (high platform)", "SafeSpot", function(on)
+addToggle(defense, "Anti-kill (auto evade)", "Invincible")
+addToggle(defense, "Safe spot (high platform)", "SafeSpot", function(on)
     if not on then removeSafeSpot() end
 end)
-addButton(movement, "Save position", function()
+addButton(tp, "Save position", function()
     local _, _, root = characterOf(localPlayer)
     if root then savedCFrame = root.CFrame end
 end)
-addButton(movement, "Return to saved position", function()
+addButton(tp, "Return to saved position", function()
     if savedCFrame then teleport(savedCFrame) end
 end)
 
@@ -1045,6 +1048,161 @@ connect(RunService.RenderStepped, function(dt)
 end)
 connect(UserInputService.InputBegan, function(input, processed)
     if not processed and input.KeyCode == Config.MenuKey then window.Visible = not window.Visible end
+end)
+
+---------------------------------------------------------------- extras
+
+local Lighting = game:GetService("Lighting")
+
+-- Murderer alert
+local alertLabel = make("TextLabel", { Size = UDim2.fromOffset(300, 36), Position = UDim2.new(0.5, -150, 0, 60),
+    BackgroundColor3 = red, TextColor3 = white, Font = Enum.Font.GothamBlack, TextSize = 14, Visible = false }, gui)
+round(alertLabel, 10)
+addToggle(esp, "Murderer nearby alert", "Alert", function(on)
+    if not on then alertLabel.Visible = false end
+end)
+
+-- Fullbright
+local savedLighting = nil
+local function restoreLighting()
+    if not savedLighting then return end
+    for key, value in pairs(savedLighting) do Lighting[key] = value end
+    savedLighting = nil
+end
+addToggle(esp, "Fullbright", "Fullbright", function(on)
+    if not on then restoreLighting() end
+end)
+
+-- Spectate
+local function watch(player)
+    local _, humanoid = characterOf(player)
+    if humanoid then Workspace.CurrentCamera.CameraSubject = humanoid end
+end
+addButton(esp, "Spectate murderer", function()
+    local target = playerWithRole("Murderer")
+    if target then watch(target) end
+end)
+addButton(esp, "Spectate sheriff / hero", function()
+    local target = playerWithRole("Sheriff")
+    if target then watch(target) end
+end)
+addButton(esp, "Stop spectating", function() watch(localPlayer) end)
+
+-- Movement
+addToggle(movement, "Infinite jump", "InfiniteJump")
+connect(UserInputService.JumpRequest, function()
+    local _, humanoid = characterOf(localPlayer)
+    if State.InfiniteJump and humanoid and not State.Fly then
+        humanoid:ChangeState(Enum.HumanoidStateType.Jumping)
+    end
+end)
+addToggle(tp, "Ctrl + click teleport", "ClickTeleport")
+connect(UserInputService.InputBegan, function(input, processed)
+    if processed or not State.ClickTeleport or input.UserInputType ~= Enum.UserInputType.MouseButton1 then return end
+    if not UserInputService:IsKeyDown(Enum.KeyCode.LeftControl) then return end
+    local mouse = localPlayer:GetMouse()
+    local _, _, root = characterOf(localPlayer)
+    if mouse.Target and root then
+        teleport(CFrame.new(mouse.Hit.Position + Vector3.new(0, 3.5, 0)) * root.CFrame.Rotation)
+    end
+end)
+
+-- Camera field of view
+local fovValues = { 70, 90, 110, 120 }
+local fovIndex, savedFov = 1, nil
+local fovButton
+fovButton = addButton(settings, "Field of view: default", function()
+    local camera = Workspace.CurrentCamera
+    savedFov = savedFov or camera.FieldOfView
+    fovIndex = fovIndex % #fovValues + 1
+    camera.FieldOfView = fovValues[fovIndex]
+    fovButton.Text = "Field of view: " .. fovValues[fovIndex]
+end)
+
+-- Anti-fling: other characters cannot collide with you on this client.
+local ghosted = {}
+local function restoreGhosted()
+    for part in pairs(ghosted) do
+        if part.Parent then part.CanCollide = true end
+    end
+    ghosted = {}
+end
+addToggle(defense, "Anti-fling", "AntiFling", function(on)
+    if not on then restoreGhosted() end
+end)
+connect(RunService.Stepped, function()
+    if flinging then return restoreGhosted() end -- your own fling needs collisions
+    if not State.AntiFling then return end
+    for _, player in ipairs(Players:GetPlayers()) do
+        local character = player ~= localPlayer and player.Character
+        if character then
+            for _, part in ipairs(character:GetDescendants()) do
+                if part:IsA("BasePart") and part.CanCollide then
+                    ghosted[part] = true
+                    part.CanCollide = false
+                end
+            end
+        end
+    end
+end)
+
+-- Anti-AFK
+addToggle(settings, "Anti-AFK", "AntiAfk")
+connect(localPlayer.Idled, function()
+    if not State.AntiAfk then return end
+    local ok, user = pcall(game.GetService, game, "VirtualUser")
+    if ok and user then
+        pcall(function()
+            user:CaptureController()
+            user:ClickButton2(Vector2.new())
+        end)
+    end
+end)
+
+addButton(settings, "Rejoin this server", function()
+    local ok, problem = pcall(function()
+        game:GetService("TeleportService"):TeleportToPlaceInstance(game.PlaceId, game.JobId, localPlayer)
+    end)
+    if not ok then warn("[rejoin]", problem) end
+end)
+
+local function restoreExtras()
+    restoreLighting()
+    restoreGhosted()
+    watch(localPlayer)
+    if savedFov then Workspace.CurrentCamera.FieldOfView = savedFov end
+end
+
+task.spawn(function()
+    while alive do
+        if State.Fullbright then
+            savedLighting = savedLighting or { Brightness = Lighting.Brightness, ClockTime = Lighting.ClockTime,
+                FogEnd = Lighting.FogEnd, GlobalShadows = Lighting.GlobalShadows, Ambient = Lighting.Ambient }
+            Lighting.Brightness = 2
+            Lighting.ClockTime = 14
+            Lighting.FogEnd = 100000
+            Lighting.GlobalShadows = false
+            Lighting.Ambient = Color3.fromRGB(180, 180, 180)
+        end
+        local show = false
+        if State.Alert then
+            local murderer = playerWithRole("Murderer")
+            local _, _, mine = characterOf(localPlayer)
+            if murderer and mine then
+                local _, _, theirs = characterOf(murderer)
+                if theirs then
+                    local distance = (theirs.Position - mine.Position).Magnitude
+                    if distance <= Config.AlertRadius then
+                        show = true
+                        alertLabel.Text = string.format("MURDERER %d studs away", distance)
+                    end
+                end
+            end
+        end
+        alertLabel.Visible = show
+        task.wait(0.2)
+    end
+    restoreExtras()
 end)
 
 ---------------------------------------------------------------- loops
