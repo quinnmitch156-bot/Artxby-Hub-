@@ -22,6 +22,8 @@ local Config = {
     ShotLead = 0.1,          -- seconds of target velocity to add, untuned
     WallbangStandoff = 3,    -- studs from the target to the spoofed origin, untuned
     PickupCooldown = 1.5,
+    SafeHeight = 250,        -- studs above where you turn the safe spot on, untuned
+    ShootMethod = 1,         -- 1 VIM, 2 VIM with GUI inset, 3 mouse1click, 4 Activate
     WalkSpeed = 24,
     JumpPower = 65,
     AimSmoothing = 18,
@@ -59,6 +61,7 @@ local busy = false          -- a teleport action owns the character
 local flyParts = nil
 local restoreCollisionNow
 local evadePausedUntil = 0
+local safe = {}              -- platform, ground, character
 local expose                -- assigned in the hide section
 
 local function connect(signal, fn)
@@ -132,7 +135,7 @@ local function pickupGun()
     if realCFrame or State.Invisible then
         expose(0.6)
     end
-    if firetouchinterest then
+    if firetouchinterest and not State.SafeSpot then
         firetouchinterest(root, part, 0)
         firetouchinterest(root, part, 1)
         return
@@ -171,9 +174,38 @@ local function shouldHide()
     return State.Invisible == true and not nearDrop()
 end
 
+local function removeSafeSpot()
+    if safe.platform then safe.platform:Destroy() end
+    if safe.ground then teleport(safe.ground) end
+    safe = {}
+end
+
+local function holdSafeSpot()
+    local character, _, root = characterOf(localPlayer)
+    if not character or busy or flinging or os.clock() < evadePausedUntil then return end
+    if roleOf(localPlayer) == "Murderer" then return end
+    if safe.character ~= character then
+        -- New body (respawn or first use): build above wherever it is now.
+        if safe.platform then safe.platform:Destroy() end
+        safe.character, safe.ground = character, root.CFrame
+        local platform = Instance.new("Part")
+        platform.Name = "MM2HubSafeSpot"
+        platform.Size = Vector3.new(30, 2, 30)
+        platform.Anchored = true
+        platform.Transparency = 0.9
+        platform.CFrame = CFrame.new(root.Position + Vector3.new(0, Config.SafeHeight, 0))
+        platform.Parent = Workspace
+        safe.platform = platform
+    end
+    if (root.Position - safe.platform.Position).Magnitude > 30 then
+        root.AssemblyLinearVelocity = Vector3.zero
+        teleport(safe.platform.CFrame + Vector3.new(0, 4, 0))
+    end
+end
+
 -- Real movement, so the server agrees: jump to whoever is farthest from the murderer.
 local function evade()
-    if flinging or busy or os.clock() < evadePausedUntil or nearDrop() then return end
+    if State.SafeSpot or flinging or busy or os.clock() < evadePausedUntil or nearDrop() then return end
     if roleOf(localPlayer) == "Murderer" then return end
     local murderer = playerWithRole("Murderer")
     local _, _, mine = characterOf(localPlayer)
@@ -446,31 +478,40 @@ local function setShootStatus(text)
 end
 
 -- Sends a real left click at the target's screen position. Returns the method used.
-local function clickAt(gun, position)
+local shootMethods = { "VirtualInputManager", "VirtualInputManager + inset", "mouse1click", "Tool:Activate" }
+
+local function clickAt(tool, position)
     local camera = Workspace.CurrentCamera
     camera.CFrame = CFrame.lookAt(camera.CFrame.Position, position)
+    local method = Config.ShootMethod
+    local name = shootMethods[method]
+    if method == 4 then
+        tool:Activate()
+        return name
+    end
+    if method == 3 then
+        if not mouse1click then return "mouse1click is not available" end
+        mouse1click() -- clicks where the mouse already is: needs shift lock
+        return name
+    end
     local ok, input = pcall(game.GetService, game, "VirtualInputManager")
     local point, onScreen = camera:WorldToViewportPoint(position)
-    if ok and input and onScreen then
-        local sent = pcall(function()
-            input:SendMouseMoveEvent(point.X, point.Y, game)
-            input:SendMouseButtonEvent(point.X, point.Y, 0, true, game, 0)
-        end)
-        if sent then
-            task.delay(0.05, function()
-                pcall(function()
-                    input:SendMouseButtonEvent(point.X, point.Y, 0, false, game, 0)
-                end)
-            end)
-            return string.format("VirtualInputManager at %d,%d", point.X, point.Y)
-        end
+    if not ok or not input then return name .. " is not available" end
+    if not onScreen then return "target is off screen" end
+    local x, y = point.X, point.Y
+    if method == 2 then
+        local inset = game:GetService("GuiService"):GetGuiInset()
+        y = y - inset.Y
     end
-    if mouse1click then
-        mouse1click() -- clicks where the mouse already is: needs shift lock
-        return "mouse1click (use shift lock)"
-    end
-    gun:Activate()
-    return "Tool:Activate only (no click function available)"
+    local sent, problem = pcall(function()
+        input:SendMouseMoveEvent(x, y, game)
+        input:SendMouseButtonEvent(x, y, 0, true, game, 0)
+    end)
+    if not sent then return name .. " failed: " .. tostring(problem) end
+    task.delay(0.05, function()
+        pcall(function() input:SendMouseButtonEvent(x, y, 0, false, game, 0) end)
+    end)
+    return string.format("%s at %d,%d", name, x, y)
 end
 
 -- Hop next to the murderer, shoot, hop back. Walls do not matter from there.
@@ -525,6 +566,11 @@ local function autoShoot()
         expose(Config.ShotExposeTime)
         lastShot = os.clock() - Config.ShotCooldown + 0.15
         return setShootStatus("un-hiding to shoot")
+    end
+
+    if State.SafeSpot then
+        lastShot = os.clock()
+        return wallbangShot(gun)
     end
 
     local visible, blocker = hasLineOfSight(targetCharacter, position)
@@ -905,6 +951,11 @@ addToggle(sheriffTab, "Auto shoot murderer", "AutoShoot")
 addToggle(sheriffTab, "Wallbang", "Wallbang")
 addToggle(sheriffTab, "Aim at murderer (hold RMB)", "AimAssist")
 addToggle(sheriffTab, "Auto pickup gun", "AutoPickup")
+local methodButton
+methodButton = addButton(sheriffTab, "Shot method: " .. shootMethods[Config.ShootMethod], function()
+    Config.ShootMethod = Config.ShootMethod % #shootMethods + 1
+    methodButton.Text = "Shot method: " .. shootMethods[Config.ShootMethod]
+end)
 local captureButton
 captureButton = addButton(sheriffTab, "Capture shot (then shoot once)", function()
     captureButton.Text = "Capture: " .. startCapture()
@@ -935,6 +986,9 @@ addToggle(movement, "Invisible", "Invisible", function(on)
     if not on then unhide() end
 end)
 addToggle(movement, "Anti-kill (auto evade)", "Invincible")
+addToggle(movement, "Safe spot (high platform)", "SafeSpot", function(on)
+    if not on then removeSafeSpot() end
+end)
 addButton(movement, "Save position", function()
     local _, _, root = characterOf(localPlayer)
     if root then savedCFrame = root.CFrame end
@@ -969,6 +1023,7 @@ local function unload()
     RunService:UnbindFromRenderStep("MM2HubUnhide")
     capturing = false
     shared_env.MM2HubSink = nil
+    removeSafeSpot()
     unhide()
     stopFly()
     for _, c in ipairs(connections) do c:Disconnect() end
@@ -990,347 +1045,6 @@ connect(RunService.RenderStepped, function(dt)
 end)
 connect(UserInputService.InputBegan, function(input, processed)
     if not processed and input.KeyCode == Config.MenuKey then window.Visible = not window.Visible end
-end)
-
----------------------------------------------------------------- trade guard (read-only)
--- Finds the trade window by the text visible in it, so no internal object names are needed.
-
-local tradeTab = addTab("Trade Guard", Color3.fromRGB(90, 200, 90))
-addToggle(tradeTab, "Trade Guard", "TradeGuard")
-local tradeStatus = row(tradeTab, "TextLabel", "No trade open", 40)
-local tradeNow = row(tradeTab, "TextLabel", "Their offer: -", 90)
-local tradeLog = row(tradeTab, "TextLabel", "Log: empty", 150)
-tradeLog.TextYAlignment = Enum.TextYAlignment.Top
-
-local warning = make("TextLabel", { Size = UDim2.new(0, 460, 0, 60), Position = UDim2.new(0.5, -230, 0, 10),
-    BackgroundColor3 = red, TextColor3 = white, Font = Enum.Font.GothamBlack, TextSize = 14,
-    TextWrapped = true, Visible = false, ZIndex = 20 }, gui)
-round(warning, 10)
-
-local logLines = {}
-local function addLog(text)
-    table.insert(logLines, 1, os.date("%H:%M:%S") .. "  " .. text)
-    if #logLines > 8 then table.remove(logLines) end
-    tradeLog.Text = table.concat(logLines, "\n")
-    print("[trade guard]", text)
-end
-
-local function cleanText(object)
-    return (object.Text:gsub("<[^>]->", ""):gsub("^%s+", ""):gsub("%s+$", ""))
-end
-
-local function isShown(object)
-    local node = object
-    while node do
-        if node:IsA("GuiObject") and not node.Visible then return false end
-        if node:IsA("LayerCollector") then return node.Enabled end
-        node = node.Parent
-    end
-    return false
-end
-
-local anchors = nil
-
-local function anchorsValid()
-    if not anchors then return false end
-    for _, key in ipairs({ "yours", "theirs", "accept" }) do
-        local object = anchors[key]
-        if not object:IsDescendantOf(anchors.screen) or not isShown(object) then return false end
-    end
-    return true
-end
-
-local function findAnchors()
-    for _, screen in ipairs(localPlayer.PlayerGui:GetChildren()) do
-        if screen:IsA("ScreenGui") and screen ~= gui and screen.Enabled then
-            local found = { screen = screen }
-            for _, object in ipairs(screen:GetDescendants()) do
-                if (object:IsA("TextLabel") or object:IsA("TextButton")) and isShown(object) then
-                    local text = string.upper(cleanText(object))
-                    if text == "YOUR OFFER" then found.yours = object
-                    elseif text == "THEIR OFFER" then found.theirs = object
-                    elseif text == "ACCEPT" then found.accept = object end
-                end
-            end
-            if found.yours and found.theirs and found.accept then return found end
-        end
-    end
-    return nil
-end
-
--- Reads four slots between two heights. Returns one description per slot.
-local function readRow(top, bottom, left, width)
-    local slots = { {}, {}, {}, {} }
-    for _, object in ipairs(anchors.screen:GetDescendants()) do
-        local isText = object:IsA("TextLabel") or object:IsA("TextButton")
-        local isImage = object:IsA("ImageLabel") or object:IsA("ImageButton")
-        if (isText or isImage) and isShown(object) then
-            local center = object.AbsolutePosition + object.AbsoluteSize / 2
-            -- Anything wider than a slot is a banner or background, not an item.
-            if center.Y > top and center.Y < bottom and center.X >= left and center.X < left + width
-                and object.AbsoluteSize.X <= width / 4 * 1.15 then
-                local value = nil
-                if isText then
-                    local text = cleanText(object)
-                    if text ~= "" and not string.find(string.upper(text), "ACCEPT") then value = text end
-                elseif object.Image ~= "" and object.ImageTransparency < 1 then
-                    value = "img:" .. object.Image
-                end
-                if value then
-                    local index = math.floor((center.X - left) / (width / 4)) + 1
-                    table.insert(slots[index], value)
-                end
-            end
-        end
-    end
-    local result = {}
-    for i = 1, 4 do
-        table.sort(slots[i])
-        local names, images, count = {}, {}, ""
-        for _, value in ipairs(slots[i]) do
-            if string.sub(value, 1, 4) == "img:" then
-                table.insert(images, value)
-            elseif string.match(value, "^[xX]%d+$") then
-                count = " " .. value
-            else
-                table.insert(names, value)
-            end
-        end
-        local shown = #names > 0 and (table.concat(names, " ") .. (count ~= "" and count or " x1")) or "empty"
-        result[i] = { text = shown, key = shown .. "|" .. table.concat(images, ",") }
-    end
-    return result
-end
-
-local function describe(offer)
-    local parts = {}
-    for i = 1, 4 do
-        if offer[i].text ~= "empty" then table.insert(parts, offer[i].text) end
-    end
-    return #parts > 0 and table.concat(parts, ", ") or "nothing"
-end
-
-task.spawn(function()
-    local previous, pending, changes = nil, nil, 0
-    while alive do
-        task.wait(0.2)
-        local open = false
-        if State.TradeGuard then
-            if not anchorsValid() then anchors = findAnchors() end
-            open = anchors ~= nil
-        end
-
-        if not open then
-            if previous then addLog("trade closed, last seen: " .. describe(previous)) end
-            previous, pending, changes = nil, nil, 0
-            warning.Visible = false
-            tradeStatus.Text = State.TradeGuard and "No trade open" or "Off"
-            tradeNow.Text = "Their offer: -"
-        else
-            local yours, theirs, accept = anchors.yours, anchors.theirs, anchors.accept
-            local left = theirs.AbsolutePosition.X - 6
-            local width = 2 * (accept.AbsolutePosition.X + accept.AbsoluteSize.X / 2 - left)
-            local top = theirs.AbsolutePosition.Y + theirs.AbsoluteSize.Y
-            local offer = readRow(top, accept.AbsolutePosition.Y, left, width)
-            local key = offer[1].key .. offer[2].key .. offer[3].key .. offer[4].key
-
-            -- Require two identical reads so a half-drawn update is not reported.
-            if pending == key then
-                if not previous then
-                    addLog("trade opened, their offer: " .. describe(offer))
-                    previous = offer
-                else
-                    local differences = {}
-                    for i = 1, 4 do
-                        if previous[i].key ~= offer[i].key then
-                            local after = offer[i].text
-                            if after == previous[i].text then after = after .. " (picture changed)" end
-                            table.insert(differences, "slot " .. i .. ": " .. previous[i].text .. " -> " .. after)
-                        end
-                    end
-                    if #differences > 0 then
-                        changes = changes + 1
-                        local summary = table.concat(differences, "; ")
-                        addLog("CHANGED " .. summary)
-                        warning.Text = "THEIR OFFER CHANGED\n" .. summary
-                        warning.Visible = true
-                        previous = offer
-                    end
-                end
-            end
-            pending = key
-            tradeStatus.Text = string.format("Trade open, their offer changed %d time(s)", changes)
-            tradeStatus.TextColor3 = changes > 0 and red or white
-            tradeNow.Text = "Their offer: " .. describe(offer)
-        end
-    end
-end)
-
----------------------------------------------------------------- skin changer (visual, this client only)
-
-local skinTab = addTab("Skins", Color3.fromRGB(230, 90, 200))
-local styles = {
-    { name = "Default" },
-    { name = "Gold", color = Color3.fromRGB(255, 200, 40), material = Enum.Material.Metal },
-    { name = "Neon red", color = red, material = Enum.Material.Neon },
-    { name = "Ice", color = Color3.fromRGB(150, 220, 255), material = Enum.Material.Glass },
-    { name = "Chroma", material = Enum.Material.Neon, chroma = true },
-}
-local skins = { Knife = { list = {}, index = 1 }, Gun = { list = {}, index = 1 } }
-for _, entry in pairs(skins) do
-    for _, style in ipairs(styles) do table.insert(entry.list, style) end
-end
-local worn = {} -- [tool] = { choice, model, hidden = { [part] = transparency } }
-
-local function removeSkin(tool)
-    local record = worn[tool]
-    if not record then return end
-    if record.model then record.model:Destroy() end
-    for part, transparency in pairs(record.hidden) do
-        if part.Parent then part.Transparency = transparency end
-    end
-    worn[tool] = nil
-end
-
-local function removeAllSkins()
-    for tool in pairs(worn) do removeSkin(tool) end
-end
-
--- A copy of a handle that can only be looked at.
-local function cosmeticCopy(handle)
-    local wasArchivable = handle.Archivable
-    handle.Archivable = true
-    local copy = handle:Clone()
-    handle.Archivable = wasArchivable
-    if not copy then return nil end
-    for _, object in ipairs(copy:GetDescendants()) do
-        if not (object:IsA("BasePart") or object:IsA("DataModelMesh") or object:IsA("SurfaceAppearance")
-            or object:IsA("Decal") or object:IsA("WeldConstraint") or object:IsA("Weld")) then
-            object:Destroy()
-        end
-    end
-    local parts = { copy }
-    for _, object in ipairs(copy:GetDescendants()) do
-        if object:IsA("BasePart") then table.insert(parts, object) end
-    end
-    for _, part in ipairs(parts) do
-        part.Anchored = false
-        part.CanCollide = false
-        part.CanTouch = false
-        part.CanQuery = false
-        part.Massless = true
-    end
-    return copy, parts
-end
-
-local function paint(parts, choice)
-    if not choice.material then return end
-    for _, part in ipairs(parts) do
-        part.Material = choice.material
-        if choice.color then part.Color = choice.color end
-        if part:IsA("MeshPart") then part.TextureID = "" end
-        for _, child in ipairs(part:GetChildren()) do
-            if child:IsA("SpecialMesh") then child.TextureId = "" end
-            if child:IsA("SurfaceAppearance") then child:Destroy() end
-        end
-    end
-end
-
-local function applySkin(tool, choice)
-    if worn[tool] and worn[tool].choice == choice then return end
-    removeSkin(tool)
-    if choice.name == "Default" then return end
-    local handle = tool:FindFirstChild("Handle")
-    if not handle or not handle:IsA("BasePart") then return end
-    local copy, parts = cosmeticCopy(choice.template or handle)
-    if not copy then return end
-
-    local hidden = {}
-    for _, object in ipairs(tool:GetDescendants()) do
-        if object:IsA("BasePart") then
-            hidden[object] = object.Transparency
-            object.Transparency = 1
-        end
-    end
-    paint(parts, choice)
-    copy.Name = "SkinCopy"
-    copy.CFrame = handle.CFrame
-    local weld = Instance.new("WeldConstraint")
-    weld.Part0 = handle
-    weld.Part1 = copy
-    weld.Parent = copy
-    copy.Parent = tool
-    worn[tool] = { choice = choice, model = copy, hidden = hidden }
-end
-
-local skinStatus = row(skinTab, "TextLabel", "Skins change what you see. Others see your real weapon.", 46)
-addToggle(skinTab, "Skin changer", "Skins", function(on)
-    if not on then removeAllSkins() end
-end)
-
-local function addCycle(kind)
-    local button
-    button = addButton(skinTab, kind .. " skin: Default", function()
-        local entry = skins[kind]
-        entry.index = entry.index % #entry.list + 1
-        button.Text = kind .. " skin: " .. entry.list[entry.index].name
-    end)
-end
-addCycle("Knife")
-addCycle("Gun")
-
--- Copies the look of weapons other players currently have.
-addButton(skinTab, "Copy players' weapon skins", function()
-    local added = 0
-    for _, player in ipairs(Players:GetPlayers()) do
-        if player ~= localPlayer then
-            for kind, entry in pairs(skins) do
-                local tool = findTool(player, Config.Names[kind])
-                local handle = tool and tool:FindFirstChild("Handle")
-                if handle and handle:IsA("BasePart") then
-                    local name = "from " .. player.Name
-                    local known = false
-                    for _, choice in ipairs(entry.list) do
-                        if choice.name == name then known = true end
-                    end
-                    local template = not known and cosmeticCopy(handle)
-                    if template then
-                        table.insert(entry.list, { name = name, template = template })
-                        added = added + 1
-                    end
-                end
-            end
-        end
-    end
-    skinStatus.Text = "Copied " .. added .. " new skin(s). Tap Knife or Gun skin to pick."
-end)
-
-task.spawn(function()
-    while alive do
-        if State.Skins then
-            for tool in pairs(worn) do
-                if not tool.Parent then removeSkin(tool) end
-            end
-            for kind, entry in pairs(skins) do
-                local tool = findTool(localPlayer, Config.Names[kind])
-                if tool then applySkin(tool, entry.list[entry.index]) end
-            end
-        end
-        task.wait(0.3)
-    end
-    removeAllSkins()
-end)
-
-connect(RunService.Heartbeat, function()
-    for _, record in pairs(worn) do
-        if record.choice.chroma and record.model then
-            local color = Color3.fromHSV(os.clock() * 0.25 % 1, 0.9, 1)
-            record.model.Color = color
-            for _, object in ipairs(record.model:GetDescendants()) do
-                if object:IsA("BasePart") then object.Color = color end
-            end
-        end
-    end
 end)
 
 ---------------------------------------------------------------- loops
@@ -1370,6 +1084,7 @@ connect(RunService.Heartbeat, function()
     flingLabel.Text = "Fling: " .. (flinging and "running" or State.FlingStatus or "not used yet")
     updateEsp()
     if State.Invincible then evade() end
+    if State.SafeSpot then holdSafeSpot() end
     if State.AutoPickup and dropPart() and os.clock() - lastPickup >= Config.PickupCooldown then
         lastPickup = os.clock()
         pickupGun()
