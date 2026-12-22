@@ -27,9 +27,11 @@ local Config = {
     AimSmoothing = 18,
     FlySpeed = 50,
     HideDepth = 12,          -- studs below your real position that others receive, untuned
-    DodgeRadius = 25,        -- studs, invincibility triggers inside this, untuned
+    DodgeRadius = 25,        -- studs, evade triggers inside this, untuned
+    PickupRadius = 8,        -- studs from the dropped gun where hiding and evading pause
     ShotExposeTime = 0.3,    -- seconds un-hidden around a shot, untuned
-    FlingSeconds = 3,
+    FlingSeconds = 4,
+    FlingPower = 100000,     -- velocity sent to others during a fling, untuned
     WallbangDistance = 8,    -- studs behind the murderer for the wallbang hop, untuned
     ReplicateDelay = 0.25,   -- seconds for the server to see a teleport, untuned
     KillTimePerTarget = 1.5,
@@ -56,6 +58,7 @@ local flinging = false
 local busy = false          -- a teleport action owns the character
 local flyParts = nil
 local restoreCollisionNow
+local evadePausedUntil = 0
 local expose                -- assigned in the hide section
 
 local function connect(signal, fn)
@@ -125,6 +128,7 @@ local function pickupGun()
     local part = dropPart()
     local _, _, root = characterOf(localPlayer)
     if not part or not root or roleOf(localPlayer) ~= "Innocent" then return end
+    evadePausedUntil = os.clock() + 1
     if realCFrame or State.Invisible then
         expose(0.6)
     end
@@ -154,15 +158,44 @@ function expose(seconds)
     unhide()
 end
 
+local function nearDrop()
+    local part = dropPart()
+    local _, _, root = characterOf(localPlayer)
+    if not part or not root then return false end
+    local position = realCFrame and realCFrame.Position or root.Position
+    return (part.Position - position).Magnitude <= Config.PickupRadius
+end
+
 local function shouldHide()
     if flinging or busy or os.clock() < exposedUntil then return false end
-    if State.Invisible then return true end
-    if not State.Invincible or roleOf(localPlayer) == "Murderer" then return false end
+    return State.Invisible == true and not nearDrop()
+end
+
+-- Real movement, so the server agrees: jump to whoever is farthest from the murderer.
+local function evade()
+    if flinging or busy or os.clock() < evadePausedUntil or nearDrop() then return end
+    if roleOf(localPlayer) == "Murderer" then return end
     local murderer = playerWithRole("Murderer")
     local _, _, mine = characterOf(localPlayer)
-    if not murderer or not mine then return false end
+    if not murderer or not mine then return end
     local _, _, theirs = characterOf(murderer)
-    return theirs ~= nil and (theirs.Position - mine.Position).Magnitude <= Config.DodgeRadius
+    if not theirs or (theirs.Position - mine.Position).Magnitude > Config.DodgeRadius then return end
+
+    local best, bestDistance = nil, Config.DodgeRadius
+    for _, player in ipairs(Players:GetPlayers()) do
+        if player ~= localPlayer and player ~= murderer then
+            local _, _, root = characterOf(player)
+            local distance = root and (root.Position - theirs.Position).Magnitude
+            if distance and distance > bestDistance then
+                best, bestDistance = root, distance
+            end
+        end
+    end
+    if best then
+        teleport(best.CFrame * CFrame.new(0, 0, 3))
+    else
+        teleport(mine.CFrame + Vector3.new(0, 40, 0))
+    end
 end
 
 local function stopFly()
@@ -213,12 +246,13 @@ local function collisionNote(mine, theirs)
     return nil
 end
 
-local function fling(role)
+local function fling(who)
     if flinging or busy then return end
-    local target = playerWithRole(role)
+    local target = who
+    if type(who) == "string" then target = playerWithRole(who) end
     local character, humanoid, root = characterOf(localPlayer)
-    if not target or not root then
-        State.FlingStatus = "no " .. role .. " found"
+    if not target or not root or not characterOf(target) then
+        State.FlingStatus = type(who) == "string" and ("no " .. who .. " found") or "that player is not alive"
         return
     end
     unhide()
@@ -240,16 +274,22 @@ local function fling(role)
                 note = note or collisionNote(root, theirs)
                 moved = (theirs.Position - startPosition).Magnitude
                 peak = math.max(peak, theirs.AssemblyLinearVelocity.Magnitude)
-                if peak > 500 then break end
-                -- Before physics: overlap the target, lead their movement, spin hard.
-                -- Linear velocity stays small so we do not leave them within one step.
+                if moved > 500 then break end
+
+                -- After physics: this state is what gets sent to other clients.
                 spin = spin + 1
-                local offset = Vector3.new(math.cos(spin * 2), 0, math.sin(spin * 2)) * 0.8
+                local offset = Vector3.new(math.cos(spin * 2), 0, math.sin(spin * 2)) * 0.5
                 local lead = theirs.AssemblyLinearVelocity * Config.ShotLead
                 root.CFrame = CFrame.new(theirs.Position + lead + offset) * CFrame.Angles(0, spin, 0)
-                root.AssemblyLinearVelocity = -offset.Unit * 60 + Vector3.new(0, 30, 0)
-                root.AssemblyAngularVelocity = Vector3.new(90000, 90000, 90000)
-                RunService.Stepped:Wait()
+                root.AssemblyLinearVelocity = Vector3.new(-offset.X, 1, -offset.Z).Unit * Config.FlingPower
+                root.AssemblyAngularVelocity = Vector3.new(0, Config.FlingPower, 0)
+
+                -- Before our next physics step: remove it so we do not launch ourselves.
+                RunService.RenderStepped:Wait()
+                if root.Parent then
+                    root.AssemblyLinearVelocity = Vector3.zero
+                end
+                RunService.Heartbeat:Wait()
             end
         end)
         if not ok then warn("[fling]", err) end
@@ -477,9 +517,7 @@ local function autoShoot()
     if not targetCharacter then return setShootStatus("murderer not found") end
 
     if gun.Parent ~= character then
-        humanoid:EquipTool(gun)
-        lastShot = os.clock() - Config.ShotCooldown + 0.3 -- let the equip finish
-        return setShootStatus("equipping gun")
+        return setShootStatus("click your gun to hold it")
     end
 
     if shouldHide() or realCFrame then
@@ -706,7 +744,7 @@ local purple = Color3.fromRGB(150, 100, 255)
 local teal = Color3.fromRGB(40, 200, 170)
 local gold = Color3.fromRGB(240, 180, 50)
 
-local window = make("Frame", { Size = UDim2.fromOffset(500, 320), Position = UDim2.new(0.5, -250, 0.5, -160),
+local window = make("Frame", { Size = UDim2.fromOffset(500, 360), Position = UDim2.new(0.5, -250, 0.5, -180),
     BackgroundColor3 = dark, BorderSizePixel = 0, Active = true }, gui)
 round(window, 14)
 local border = outline(window, white, 2)
@@ -725,7 +763,7 @@ connect(closeButton.Activated, function() window.Visible = false end)
 
 local tabBar = make("Frame", { Size = UDim2.new(0, 122, 1, -54), Position = UDim2.fromOffset(10, 46),
     BackgroundTransparency = 1 }, window)
-make("UIListLayout", { Padding = UDim.new(0, 5), SortOrder = Enum.SortOrder.LayoutOrder }, tabBar)
+make("UIListLayout", { Padding = UDim.new(0, 3), SortOrder = Enum.SortOrder.LayoutOrder }, tabBar)
 
 -- Dragging for mouse and touch. A press that barely moves counts as a click.
 local function makeDraggable(handle, target, onClick)
@@ -782,7 +820,7 @@ local function addTab(name, color)
         BackgroundTransparency = 1, BorderSizePixel = 0, Visible = false, ScrollBarThickness = 3,
         ScrollBarImageColor3 = color, CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.Y }, window)
     make("UIListLayout", { Padding = UDim.new(0, 6), SortOrder = Enum.SortOrder.LayoutOrder }, page)
-    local button = make("TextButton", { Size = UDim2.new(1, 0, 0, 36), BackgroundColor3 = card, BorderSizePixel = 0,
+    local button = make("TextButton", { Size = UDim2.new(1, 0, 0, 30), BackgroundColor3 = card, BorderSizePixel = 0,
         Text = name, TextColor3 = white, Font = Enum.Font.GothamBold, TextSize = 13, AutoButtonColor = false,
         LayoutOrder = #pages + 1 }, tabBar)
     round(button, 9)
@@ -833,6 +871,24 @@ local esp = addTab("ESP", teal)
 local movement = addTab("Movement", gold)
 local settings = addTab("Settings", grey)
 
+local flingTab = addTab("Fling Player", Color3.fromRGB(255, 130, 60))
+local playerButtons = {}
+local function addPlayerButton(player)
+    if player == localPlayer or playerButtons[player] then return end
+    local button = row(flingTab, "TextButton", player.DisplayName .. "  (@" .. player.Name .. ")")
+    outline(button, flingTab.color, 1)
+    playerButtons[player] = button
+    connect(button.Activated, function() fling(player) end)
+end
+for _, player in ipairs(Players:GetPlayers()) do addPlayerButton(player) end
+connect(Players.PlayerAdded, addPlayerButton)
+connect(Players.PlayerRemoving, function(player)
+    if playerButtons[player] then
+        playerButtons[player]:Destroy()
+        playerButtons[player] = nil
+    end
+end)
+
 local murdererLabel = row(home, "TextLabel", "Murderer: ?")
 murdererLabel.TextColor3 = red
 local sheriffLabel = row(home, "TextLabel", "Sheriff: ?")
@@ -878,9 +934,7 @@ end)
 addToggle(movement, "Invisible", "Invisible", function(on)
     if not on then unhide() end
 end)
-addToggle(movement, "Invincibility (near murderer)", "Invincible", function(on)
-    if not on then unhide() end
-end)
+addToggle(movement, "Anti-kill (auto evade)", "Invincible")
 addButton(movement, "Save position", function()
     local _, _, root = characterOf(localPlayer)
     if root then savedCFrame = root.CFrame end
@@ -1315,6 +1369,7 @@ connect(RunService.Heartbeat, function()
     shootLabel.Text = "Auto shoot: " .. (State.AutoShoot and (State.ShootStatus or "waiting") or "off")
     flingLabel.Text = "Fling: " .. (flinging and "running" or State.FlingStatus or "not used yet")
     updateEsp()
+    if State.Invincible then evade() end
     if State.AutoPickup and dropPart() and os.clock() - lastPickup >= Config.PickupCooldown then
         lastPickup = os.clock()
         pickupGun()
