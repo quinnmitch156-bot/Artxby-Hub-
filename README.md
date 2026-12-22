@@ -1,6 +1,6 @@
 --[[
     MM2 hub. Run as one client script.
-    Object names in Config.Names are UNCONFIRMED. Check them with Misc > Dump names.
+    Object names in Config.Names are UNCONFIRMED. Check them with Settings > Dump names.
     Config.FireShot is UNSET: the MM2 shot remote and its arguments are unknown.
 ]]
 
@@ -204,36 +204,68 @@ local function updateFly()
     flyParts.velocity.VectorVelocity = direction * Config.FlySpeed
 end
 
+local function collisionNote(mine, theirs)
+    local ok, collide = pcall(function()
+        return game:GetService("PhysicsService"):CollisionGroupsAreCollidable(mine.CollisionGroup, theirs.CollisionGroup)
+    end)
+    if ok and not collide then return "player collision is OFF (" .. mine.CollisionGroup .. "), fling cannot work" end
+    if not theirs.CanCollide then return "target root has CanCollide off" end
+    return nil
+end
+
 local function fling(role)
     if flinging or busy then return end
     local target = playerWithRole(role)
-    local _, _, root = characterOf(localPlayer)
-    if not target or not root then return end
+    local character, humanoid, root = characterOf(localPlayer)
+    if not target or not root then
+        State.FlingStatus = "no " .. role .. " found"
+        return
+    end
     unhide()
     flinging = true
     stopFly()
     restoreCollisionNow()
     local back = root.CFrame
     task.spawn(function()
-        local started, spin = os.clock(), 0
-        while alive and os.clock() - started < Config.FlingSeconds do
-            local _, _, theirs = characterOf(target)
-            if not theirs or not root.Parent or theirs.AssemblyLinearVelocity.Magnitude > 200 then break end
-            spin = spin + 1
-            local jitter = Vector3.new(math.cos(spin), 0, math.sin(spin)) * 1.2
-            root.CFrame = CFrame.new(theirs.Position + jitter) * CFrame.Angles(0, spin, 0)
-            root.AssemblyLinearVelocity = Vector3.new(9000, 9000, 9000)
-            root.AssemblyAngularVelocity = Vector3.new(0, 90000, 0)
-            RunService.Heartbeat:Wait()
+        local peak, startPosition, moved, note = 0, nil, 0, nil
+        local oldProperties = root.CustomPhysicalProperties
+        local ok, err = pcall(function()
+            root.CustomPhysicalProperties = PhysicalProperties.new(100, 0.3, 0.5)
+            humanoid:ChangeState(Enum.HumanoidStateType.Physics)
+            local started, spin = os.clock(), 0
+            while alive and os.clock() - started < Config.FlingSeconds do
+                local _, _, theirs = characterOf(target)
+                if not theirs or not root.Parent or humanoid.Health <= 0 then break end
+                startPosition = startPosition or theirs.Position
+                note = note or collisionNote(root, theirs)
+                moved = (theirs.Position - startPosition).Magnitude
+                peak = math.max(peak, theirs.AssemblyLinearVelocity.Magnitude)
+                if peak > 500 then break end
+                -- Before physics: overlap the target, lead their movement, spin hard.
+                -- Linear velocity stays small so we do not leave them within one step.
+                spin = spin + 1
+                local offset = Vector3.new(math.cos(spin * 2), 0, math.sin(spin * 2)) * 0.8
+                local lead = theirs.AssemblyLinearVelocity * Config.ShotLead
+                root.CFrame = CFrame.new(theirs.Position + lead + offset) * CFrame.Angles(0, spin, 0)
+                root.AssemblyLinearVelocity = -offset.Unit * 60 + Vector3.new(0, 30, 0)
+                root.AssemblyAngularVelocity = Vector3.new(90000, 90000, 90000)
+                RunService.Stepped:Wait()
+            end
+        end)
+        if not ok then warn("[fling]", err) end
+
+        if root.Parent then
+            root.CustomPhysicalProperties = oldProperties
+            for _ = 1, 15 do
+                root.AssemblyLinearVelocity = Vector3.zero
+                root.AssemblyAngularVelocity = Vector3.zero
+                character:PivotTo(back)
+                RunService.Heartbeat:Wait()
+            end
+            humanoid:ChangeState(Enum.HumanoidStateType.GettingUp)
         end
-        -- Hold still for a few frames so the spin does not carry over.
-        for _ = 1, 10 do
-            if not root.Parent then break end
-            root.AssemblyLinearVelocity = Vector3.zero
-            root.AssemblyAngularVelocity = Vector3.zero
-            root.CFrame = back
-            RunService.Heartbeat:Wait()
-        end
+        State.FlingStatus = note or string.format("%s moved %d studs, peak speed %d", target.Name, moved, peak)
+        print("[fling]", State.FlingStatus)
         flinging = false
     end)
 end
@@ -643,6 +675,7 @@ restoreCollisionNow = restoreCollision
 local gui = Instance.new("ScreenGui")
 gui.Name = "MM2Hub"
 gui.ResetOnSpawn = false
+gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
 gui.Parent = localPlayer:WaitForChild("PlayerGui")
 
 local function make(class, props, parent)
@@ -652,127 +685,211 @@ local function make(class, props, parent)
     return object
 end
 
-local dark = Color3.fromRGB(24, 24, 28)
-local mid = Color3.fromRGB(40, 40, 48)
-local accent = Color3.fromRGB(90, 110, 255)
+local TweenService = game:GetService("TweenService")
+local function tween(object, props)
+    TweenService:Create(object, TweenInfo.new(0.18, Enum.EasingStyle.Quad), props):Play()
+end
+local function round(object, radius)
+    make("UICorner", { CornerRadius = UDim.new(0, radius) }, object)
+end
+local function outline(object, color, thickness)
+    return make("UIStroke", { Color = color, Thickness = thickness, ApplyStrokeMode = Enum.ApplyStrokeMode.Border }, object)
+end
+
+local dark = Color3.fromRGB(14, 14, 20)
+local card = Color3.fromRGB(28, 28, 40)
 local white = Color3.new(1, 1, 1)
+local grey = Color3.fromRGB(150, 150, 170)
+local red = Color3.fromRGB(255, 65, 85)
+local blue = Color3.fromRGB(65, 145, 255)
+local purple = Color3.fromRGB(150, 100, 255)
+local teal = Color3.fromRGB(40, 200, 170)
+local gold = Color3.fromRGB(240, 180, 50)
 
-local window = make("Frame", { Size = UDim2.fromOffset(440, 290), Position = UDim2.new(0.5, -220, 0.5, -145),
-    BackgroundColor3 = dark, BorderSizePixel = 0 }, gui)
+local window = make("Frame", { Size = UDim2.fromOffset(500, 320), Position = UDim2.new(0.5, -250, 0.5, -160),
+    BackgroundColor3 = dark, BorderSizePixel = 0, Active = true }, gui)
+round(window, 14)
+local border = outline(window, white, 2)
+local borderGradient = make("UIGradient", { Color = ColorSequence.new({
+    ColorSequenceKeypoint.new(0, red), ColorSequenceKeypoint.new(0.5, purple), ColorSequenceKeypoint.new(1, blue) }) }, border)
 State.Window = window
-local title = make("TextLabel", { Size = UDim2.new(1, 0, 0, 30), BackgroundColor3 = accent, BorderSizePixel = 0,
-    Text = "MM2 Hub  (RightShift hides)", TextColor3 = white, Font = Enum.Font.GothamBold, TextSize = 14 }, window)
-local tabBar = make("Frame", { Size = UDim2.new(0, 100, 1, -30), Position = UDim2.fromOffset(0, 30),
-    BackgroundColor3 = mid, BorderSizePixel = 0 }, window)
-make("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder }, tabBar)
 
-local openButton = make("TextButton", { Size = UDim2.fromOffset(40, 40), Position = UDim2.new(0, 8, 0.5, -20),
-    BackgroundColor3 = accent, Text = "MM2", TextColor3 = white, Font = Enum.Font.GothamBold, TextSize = 12 }, gui)
-connect(openButton.Activated, function() window.Visible = not window.Visible end)
+local header = make("Frame", { Size = UDim2.new(1, 0, 0, 44), BackgroundTransparency = 1, Active = true }, window)
+make("TextLabel", { Size = UDim2.new(1, -60, 1, 0), Position = UDim2.fromOffset(16, 0), BackgroundTransparency = 1,
+    Text = "MURDER MYSTERY HUB", TextColor3 = white, Font = Enum.Font.GothamBlack, TextSize = 17,
+    TextXAlignment = Enum.TextXAlignment.Left }, header)
+local closeButton = make("TextButton", { Size = UDim2.fromOffset(28, 28), Position = UDim2.new(1, -38, 0, 8),
+    BackgroundColor3 = card, Text = "X", TextColor3 = white, Font = Enum.Font.GothamBold, TextSize = 13 }, header)
+round(closeButton, 8)
+connect(closeButton.Activated, function() window.Visible = false end)
 
-local pages = {}
-local function addTab(name)
-    local page = make("ScrollingFrame", { Size = UDim2.new(1, -108, 1, -38), Position = UDim2.fromOffset(104, 34),
-        BackgroundTransparency = 1, BorderSizePixel = 0, Visible = false, ScrollBarThickness = 4,
-        CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.Y }, window)
-    make("UIListLayout", { Padding = UDim.new(0, 4), SortOrder = Enum.SortOrder.LayoutOrder }, page)
-    local button = make("TextButton", { Size = UDim2.new(1, 0, 0, 36), BackgroundColor3 = mid, BorderSizePixel = 0,
-        Text = name, TextColor3 = white, Font = Enum.Font.Gotham, TextSize = 13, LayoutOrder = #pages + 1 }, tabBar)
-    table.insert(pages, { page = page, button = button })
-    connect(button.Activated, function()
-        for _, entry in ipairs(pages) do
-            entry.page.Visible = entry.page == page
-            entry.button.BackgroundColor3 = entry.page == page and accent or mid
+local tabBar = make("Frame", { Size = UDim2.new(0, 122, 1, -54), Position = UDim2.fromOffset(10, 46),
+    BackgroundTransparency = 1 }, window)
+make("UIListLayout", { Padding = UDim.new(0, 5), SortOrder = Enum.SortOrder.LayoutOrder }, tabBar)
+
+-- Dragging for mouse and touch. A press that barely moves counts as a click.
+local function makeDraggable(handle, target, onClick)
+    local active, startInput, startPosition, moved = nil, nil, nil, false
+    connect(handle.InputBegan, function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+            active, startInput, startPosition, moved = input, input.Position, target.Position, false
         end
     end)
-    return page
+    connect(UserInputService.InputChanged, function(input)
+        if not active then return end
+        local matches = input == active
+            or (active.UserInputType == Enum.UserInputType.MouseButton1 and input.UserInputType == Enum.UserInputType.MouseMovement)
+        if not matches then return end
+        local delta = input.Position - startInput
+        if delta.Magnitude > 6 then moved = true end
+        if moved then
+            target.Position = UDim2.new(startPosition.X.Scale, startPosition.X.Offset + delta.X,
+                startPosition.Y.Scale, startPosition.Y.Offset + delta.Y)
+        end
+    end)
+    connect(UserInputService.InputEnded, function(input)
+        if not active then return end
+        if input == active or input.UserInputType == Enum.UserInputType.MouseButton1 then
+            active = nil
+            if not moved and onClick then onClick() end
+        end
+    end)
 end
 
-local function row(page, class, text)
-    return make(class, { Size = UDim2.new(1, -6, 0, 30), BackgroundColor3 = mid, BorderSizePixel = 0,
-        Text = text, TextColor3 = white, Font = Enum.Font.Gotham, TextSize = 13,
-        LayoutOrder = #page:GetChildren() }, page)
+local openButton = make("TextButton", { Size = UDim2.fromOffset(54, 54), Position = UDim2.new(0, 12, 0.5, -27),
+    BackgroundColor3 = white, Text = "", AutoButtonColor = false, Active = true }, gui)
+-- Separate label: a UIGradient on the button would tint its own text.
+make("TextLabel", { Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, Text = "MM2", TextColor3 = white,
+    Font = Enum.Font.GothamBlack, TextSize = 15, TextStrokeTransparency = 0.4 }, openButton)
+round(openButton, 14)
+outline(openButton, white, 2)
+make("UIGradient", { Color = ColorSequence.new(red, blue), Rotation = 45 }, openButton)
+
+makeDraggable(header, window)
+makeDraggable(openButton, openButton, function() window.Visible = not window.Visible end)
+
+local pages = {}
+local function selectTab(selected)
+    for _, entry in ipairs(pages) do
+        local on = entry == selected
+        entry.page.Visible = on
+        tween(entry.button, { BackgroundColor3 = on and entry.color or card })
+    end
 end
 
-local function addButton(page, text, fn)
-    local button = row(page, "TextButton", text)
+local function addTab(name, color)
+    local page = make("ScrollingFrame", { Size = UDim2.new(1, -150, 1, -56), Position = UDim2.fromOffset(142, 46),
+        BackgroundTransparency = 1, BorderSizePixel = 0, Visible = false, ScrollBarThickness = 3,
+        ScrollBarImageColor3 = color, CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.Y }, window)
+    make("UIListLayout", { Padding = UDim.new(0, 6), SortOrder = Enum.SortOrder.LayoutOrder }, page)
+    local button = make("TextButton", { Size = UDim2.new(1, 0, 0, 36), BackgroundColor3 = card, BorderSizePixel = 0,
+        Text = name, TextColor3 = white, Font = Enum.Font.GothamBold, TextSize = 13, AutoButtonColor = false,
+        LayoutOrder = #pages + 1 }, tabBar)
+    round(button, 9)
+    local entry = { page = page, button = button, color = color }
+    table.insert(pages, entry)
+    connect(button.Activated, function() selectTab(entry) end)
+    return { frame = page, color = color }
+end
+
+local function row(tab, class, text, height)
+    local object = make(class, { Size = UDim2.new(1, -8, 0, height or 34), BackgroundColor3 = card, BorderSizePixel = 0,
+        Text = text, TextColor3 = white, Font = Enum.Font.GothamMedium, TextSize = 13, TextWrapped = true,
+        LayoutOrder = #tab.frame:GetChildren() }, tab.frame)
+    round(object, 9)
+    return object
+end
+
+local function addButton(tab, text, fn)
+    local button = row(tab, "TextButton", text)
+    outline(button, tab.color, 1)
     connect(button.Activated, fn)
     return button
 end
 
-local function addToggle(page, text, key, onChange, canEnable)
-    local button = row(page, "TextButton", text .. ": OFF")
+local function addToggle(tab, text, key, onChange)
+    local button = row(tab, "TextButton", text)
+    button.TextXAlignment = Enum.TextXAlignment.Left
+    make("UIPadding", { PaddingLeft = UDim.new(0, 12) }, button)
+    local track = make("Frame", { Size = UDim2.fromOffset(36, 18), Position = UDim2.new(1, -46, 0.5, -9),
+        BackgroundColor3 = dark, BorderSizePixel = 0 }, button)
+    round(track, 9)
+    local knob = make("Frame", { Size = UDim2.fromOffset(14, 14), Position = UDim2.fromOffset(2, 2),
+        BackgroundColor3 = grey, BorderSizePixel = 0 }, track)
+    round(knob, 7)
     connect(button.Activated, function()
-        if not State[key] and canEnable and not canEnable() then
-            button.Text = text .. ": capture a shot first"
-            return
-        end
         State[key] = not State[key]
-        button.Text = text .. (State[key] and ": ON" or ": OFF")
-        button.BackgroundColor3 = State[key] and accent or mid
-        if onChange then onChange(State[key]) end
+        local on = State[key]
+        tween(track, { BackgroundColor3 = on and tab.color or dark })
+        tween(knob, { Position = UDim2.fromOffset(on and 20 or 2, 2), BackgroundColor3 = on and white or grey })
+        if onChange then onChange(on) end
     end)
 end
 
-local main, esp, aim = addTab("Main"), addTab("ESP"), addTab("Aim")
-local tp, settings, misc, general = addTab("Teleport"), addTab("Settings"), addTab("Misc"), addTab("General")
+local home = addTab("Home", purple)
+local murdererTab = addTab("Murderer", red)
+local sheriffTab = addTab("Sheriff / Hero", blue)
+local esp = addTab("ESP", teal)
+local movement = addTab("Movement", gold)
+local settings = addTab("Settings", grey)
 
-local murdererLabel = row(main, "TextLabel", "Murderer: ?")
-local sheriffLabel = row(main, "TextLabel", "Sheriff: ?")
-local dropLabel = row(main, "TextLabel", "Gun drop: none")
-local shootLabel = row(main, "TextLabel", "Auto shoot: off")
-shootLabel.TextWrapped = true
-shootLabel.Size = UDim2.new(1, -6, 0, 44)
-addToggle(main, "Auto pickup gun", "AutoPickup")
+local murdererLabel = row(home, "TextLabel", "Murderer: ?")
+murdererLabel.TextColor3 = red
+local sheriffLabel = row(home, "TextLabel", "Sheriff: ?")
+sheriffLabel.TextColor3 = blue
+local dropLabel = row(home, "TextLabel", "Gun drop: none")
+local shootLabel = row(home, "TextLabel", "Auto shoot: off", 46)
+local flingLabel = row(home, "TextLabel", "Fling: not used yet", 46)
+
+addToggle(murdererTab, "Kill all", "KillAll")
+addButton(murdererTab, "Fling sheriff / hero", function() fling("Sheriff") end)
+addButton(murdererTab, "Teleport to sheriff / hero", function() teleportToRole("Sheriff") end)
+
+addToggle(sheriffTab, "Auto shoot murderer", "AutoShoot")
+addToggle(sheriffTab, "Wallbang", "Wallbang")
+addToggle(sheriffTab, "Aim at murderer (hold RMB)", "AimAssist")
+addToggle(sheriffTab, "Auto pickup gun", "AutoPickup")
+local captureButton
+captureButton = addButton(sheriffTab, "Capture shot (then shoot once)", function()
+    captureButton.Text = "Capture: " .. startCapture()
+end)
+addButton(sheriffTab, "Fling murderer", function() fling("Murderer") end)
+addButton(sheriffTab, "Teleport to murderer", function() teleportToRole("Murderer") end)
+addButton(sheriffTab, "Teleport to dropped gun", function()
+    local part = dropPart()
+    if part then teleport(part.CFrame) end
+end)
 
 addToggle(esp, "Role ESP", "RoleEsp")
 addToggle(esp, "Dropped gun ESP", "GunEsp")
 
-addToggle(aim, "Auto shoot murderer", "AutoShoot")
-addToggle(aim, "Aim at murderer (hold RMB)", "AimAssist")
-addToggle(aim, "Wallbang (auto shoot)", "Wallbang")
-addToggle(aim, "Kill all (when murderer)", "KillAll")
-local captureButton
-captureButton = addButton(aim, "Capture shot (then shoot once)", function()
-    captureButton.Text = "Capture: " .. startCapture()
+addToggle(movement, "Walk speed " .. Config.WalkSpeed, "Speed", function(on)
+    if not on then restoreSpeed() end
 end)
-
-addButton(tp, "To dropped gun", function()
-    local part = dropPart()
-    if part then teleport(part.CFrame) end
+addToggle(movement, "Jump power " .. Config.JumpPower, "Jump", function(on)
+    if not on then restoreJump() end
 end)
-addButton(tp, "To murderer", function() teleportToRole("Murderer") end)
-addButton(tp, "To sheriff", function() teleportToRole("Sheriff") end)
-addButton(tp, "Save position", function()
+addToggle(movement, "Noclip", "Noclip", function(on)
+    if not on then restoreCollision() end
+end)
+addToggle(movement, "Fly (WASD, Space, LCtrl)", "Fly", function(on)
+    if not on then stopFly() end
+end)
+addToggle(movement, "Invisible", "Invisible", function(on)
+    if not on then unhide() end
+end)
+addToggle(movement, "Invincibility (near murderer)", "Invincible", function(on)
+    if not on then unhide() end
+end)
+addButton(movement, "Save position", function()
     local _, _, root = characterOf(localPlayer)
     if root then savedCFrame = root.CFrame end
 end)
-addButton(tp, "Return to saved position", function()
+addButton(movement, "Return to saved position", function()
     if savedCFrame then teleport(savedCFrame) end
 end)
 
-addToggle(general, "Walk speed " .. Config.WalkSpeed, "Speed", function(on)
-    if not on then restoreSpeed() end
-end)
-addToggle(general, "Jump power " .. Config.JumpPower, "Jump", function(on)
-    if not on then restoreJump() end
-end)
-addToggle(general, "Noclip", "Noclip", function(on)
-    if not on then restoreCollision() end
-end)
-addToggle(general, "Fly (WASD, Space, LCtrl)", "Fly", function(on)
-    if not on then stopFly() end
-end)
-addToggle(general, "Invisible", "Invisible", function(on)
-    if not on then unhide() end
-end)
-addToggle(general, "Invincibility (hide near murderer)", "Invincible", function(on)
-    if not on then unhide() end
-end)
-
-addButton(misc, "Fling murderer", function() fling("Murderer") end)
-addButton(misc, "Fling sheriff / hero", function() fling("Sheriff") end)
-addButton(misc, "Dump names to console (F9)", function()
+addButton(settings, "Dump names to console (F9)", function()
     for _, player in ipairs(Players:GetPlayers()) do
         local holders = {}
         if player.Character then table.insert(holders, player.Character) end
@@ -812,30 +929,187 @@ end
 shared_env.MM2HubUnload = unload
 
 addButton(settings, "Unload script", unload)
+selectTab(pages[1])
 
-pages[1].page.Visible = true
-pages[1].button.BackgroundColor3 = accent
-
-local dragStart, startPosition = nil, nil
-connect(title.InputBegan, function(input)
-    if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
-        dragStart, startPosition = input.Position, window.Position
-    end
-end)
-connect(UserInputService.InputChanged, function(input)
-    if dragStart and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
-        local delta = input.Position - dragStart
-        window.Position = UDim2.new(startPosition.X.Scale, startPosition.X.Offset + delta.X,
-            startPosition.Y.Scale, startPosition.Y.Offset + delta.Y)
-    end
-end)
-connect(UserInputService.InputEnded, function(input)
-    if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
-        dragStart = nil
-    end
+connect(RunService.RenderStepped, function(dt)
+    borderGradient.Rotation = (borderGradient.Rotation + dt * 60) % 360
 end)
 connect(UserInputService.InputBegan, function(input, processed)
     if not processed and input.KeyCode == Config.MenuKey then window.Visible = not window.Visible end
+end)
+
+---------------------------------------------------------------- trade guard (read-only)
+-- Finds the trade window by the text visible in it, so no internal object names are needed.
+
+local tradeTab = addTab("Trade Guard", Color3.fromRGB(90, 200, 90))
+addToggle(tradeTab, "Trade Guard", "TradeGuard")
+local tradeStatus = row(tradeTab, "TextLabel", "No trade open", 40)
+local tradeNow = row(tradeTab, "TextLabel", "Their offer: -", 90)
+local tradeLog = row(tradeTab, "TextLabel", "Log: empty", 150)
+tradeLog.TextYAlignment = Enum.TextYAlignment.Top
+
+local warning = make("TextLabel", { Size = UDim2.new(0, 460, 0, 60), Position = UDim2.new(0.5, -230, 0, 10),
+    BackgroundColor3 = red, TextColor3 = white, Font = Enum.Font.GothamBlack, TextSize = 14,
+    TextWrapped = true, Visible = false, ZIndex = 20 }, gui)
+round(warning, 10)
+
+local logLines = {}
+local function addLog(text)
+    table.insert(logLines, 1, os.date("%H:%M:%S") .. "  " .. text)
+    if #logLines > 8 then table.remove(logLines) end
+    tradeLog.Text = table.concat(logLines, "\n")
+    print("[trade guard]", text)
+end
+
+local function cleanText(object)
+    return (object.Text:gsub("<[^>]->", ""):gsub("^%s+", ""):gsub("%s+$", ""))
+end
+
+local function isShown(object)
+    local node = object
+    while node do
+        if node:IsA("GuiObject") and not node.Visible then return false end
+        if node:IsA("LayerCollector") then return node.Enabled end
+        node = node.Parent
+    end
+    return false
+end
+
+local anchors = nil
+
+local function anchorsValid()
+    if not anchors then return false end
+    for _, key in ipairs({ "yours", "theirs", "accept" }) do
+        local object = anchors[key]
+        if not object:IsDescendantOf(anchors.screen) or not isShown(object) then return false end
+    end
+    return true
+end
+
+local function findAnchors()
+    for _, screen in ipairs(localPlayer.PlayerGui:GetChildren()) do
+        if screen:IsA("ScreenGui") and screen ~= gui and screen.Enabled then
+            local found = { screen = screen }
+            for _, object in ipairs(screen:GetDescendants()) do
+                if (object:IsA("TextLabel") or object:IsA("TextButton")) and isShown(object) then
+                    local text = string.upper(cleanText(object))
+                    if text == "YOUR OFFER" then found.yours = object
+                    elseif text == "THEIR OFFER" then found.theirs = object
+                    elseif text == "ACCEPT" then found.accept = object end
+                end
+            end
+            if found.yours and found.theirs and found.accept then return found end
+        end
+    end
+    return nil
+end
+
+-- Reads four slots between two heights. Returns one description per slot.
+local function readRow(top, bottom, left, width)
+    local slots = { {}, {}, {}, {} }
+    for _, object in ipairs(anchors.screen:GetDescendants()) do
+        local isText = object:IsA("TextLabel") or object:IsA("TextButton")
+        local isImage = object:IsA("ImageLabel") or object:IsA("ImageButton")
+        if (isText or isImage) and isShown(object) then
+            local center = object.AbsolutePosition + object.AbsoluteSize / 2
+            -- Anything wider than a slot is a banner or background, not an item.
+            if center.Y > top and center.Y < bottom and center.X >= left and center.X < left + width
+                and object.AbsoluteSize.X <= width / 4 * 1.15 then
+                local value = nil
+                if isText then
+                    local text = cleanText(object)
+                    if text ~= "" and not string.find(string.upper(text), "ACCEPT") then value = text end
+                elseif object.Image ~= "" and object.ImageTransparency < 1 then
+                    value = "img:" .. object.Image
+                end
+                if value then
+                    local index = math.floor((center.X - left) / (width / 4)) + 1
+                    table.insert(slots[index], value)
+                end
+            end
+        end
+    end
+    local result = {}
+    for i = 1, 4 do
+        table.sort(slots[i])
+        local names, images, count = {}, {}, ""
+        for _, value in ipairs(slots[i]) do
+            if string.sub(value, 1, 4) == "img:" then
+                table.insert(images, value)
+            elseif string.match(value, "^[xX]%d+$") then
+                count = " " .. value
+            else
+                table.insert(names, value)
+            end
+        end
+        local shown = #names > 0 and (table.concat(names, " ") .. (count ~= "" and count or " x1")) or "empty"
+        result[i] = { text = shown, key = shown .. "|" .. table.concat(images, ",") }
+    end
+    return result
+end
+
+local function describe(offer)
+    local parts = {}
+    for i = 1, 4 do
+        if offer[i].text ~= "empty" then table.insert(parts, offer[i].text) end
+    end
+    return #parts > 0 and table.concat(parts, ", ") or "nothing"
+end
+
+task.spawn(function()
+    local previous, pending, changes = nil, nil, 0
+    while alive do
+        task.wait(0.2)
+        local open = false
+        if State.TradeGuard then
+            if not anchorsValid() then anchors = findAnchors() end
+            open = anchors ~= nil
+        end
+
+        if not open then
+            if previous then addLog("trade closed, last seen: " .. describe(previous)) end
+            previous, pending, changes = nil, nil, 0
+            warning.Visible = false
+            tradeStatus.Text = State.TradeGuard and "No trade open" or "Off"
+            tradeNow.Text = "Their offer: -"
+        else
+            local yours, theirs, accept = anchors.yours, anchors.theirs, anchors.accept
+            local left = theirs.AbsolutePosition.X - 6
+            local width = 2 * (accept.AbsolutePosition.X + accept.AbsoluteSize.X / 2 - left)
+            local top = theirs.AbsolutePosition.Y + theirs.AbsoluteSize.Y
+            local offer = readRow(top, accept.AbsolutePosition.Y, left, width)
+            local key = offer[1].key .. offer[2].key .. offer[3].key .. offer[4].key
+
+            -- Require two identical reads so a half-drawn update is not reported.
+            if pending == key then
+                if not previous then
+                    addLog("trade opened, their offer: " .. describe(offer))
+                    previous = offer
+                else
+                    local differences = {}
+                    for i = 1, 4 do
+                        if previous[i].key ~= offer[i].key then
+                            local after = offer[i].text
+                            if after == previous[i].text then after = after .. " (picture changed)" end
+                            table.insert(differences, "slot " .. i .. ": " .. previous[i].text .. " -> " .. after)
+                        end
+                    end
+                    if #differences > 0 then
+                        changes = changes + 1
+                        local summary = table.concat(differences, "; ")
+                        addLog("CHANGED " .. summary)
+                        warning.Text = "THEIR OFFER CHANGED\n" .. summary
+                        warning.Visible = true
+                        previous = offer
+                    end
+                end
+            end
+            pending = key
+            tradeStatus.Text = string.format("Trade open, their offer changed %d time(s)", changes)
+            tradeStatus.TextColor3 = changes > 0 and red or white
+            tradeNow.Text = "Their offer: " .. describe(offer)
+        end
+    end
 end)
 
 ---------------------------------------------------------------- loops
@@ -872,6 +1146,7 @@ connect(RunService.Heartbeat, function()
     dropLabel.Text = "Gun drop: " .. (dropPart() and "ON THE FLOOR" or "none")
 
     shootLabel.Text = "Auto shoot: " .. (State.AutoShoot and (State.ShootStatus or "waiting") or "off")
+    flingLabel.Text = "Fling: " .. (flinging and "running" or State.FlingStatus or "not used yet")
     updateEsp()
     if State.AutoPickup and dropPart() and os.clock() - lastPickup >= Config.PickupCooldown then
         lastPickup = os.clock()
