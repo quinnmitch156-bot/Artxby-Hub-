@@ -128,8 +128,14 @@ local function hasLineOfSight(targetCharacter, position)
     params.FilterType = Enum.RaycastFilterType.Exclude
     params.FilterDescendantsInstances = { localPlayer.Character }
     local origin = Workspace.CurrentCamera.CFrame.Position
-    local hit = Workspace:Raycast(origin, position - origin, params)
-    return hit == nil or hit.Instance:IsDescendantOf(targetCharacter)
+    -- Bounded: skip up to 8 near-invisible parts.
+    for _ = 1, 8 do
+        local hit = Workspace:Raycast(origin, position - origin, params)
+        if not hit or hit.Instance:IsDescendantOf(targetCharacter) then return true end
+        if hit.Instance.Transparency < 0.9 then return false, hit.Instance:GetFullName() end
+        params:AddToFilter(hit.Instance)
+    end
+    return false, "too many invisible parts"
 end
 
 local function murdererAim()
@@ -139,45 +145,86 @@ local function murdererAim()
     if not character then return nil end
     local part = character:FindFirstChild("Head") or root
     local position = part.Position + root.AssemblyLinearVelocity * Config.ShotLead
-    return character, position
+    return character, position, root
+end
+
+local function setShootStatus(text)
+    if State.ShootStatus ~= text then
+        State.ShootStatus = text
+        print("[auto shoot]", text)
+    end
+end
+
+-- Sends a real left click at the target's screen position. Returns the method used.
+local function clickAt(gun, position)
+    local camera = Workspace.CurrentCamera
+    camera.CFrame = CFrame.lookAt(camera.CFrame.Position, position)
+    local ok, input = pcall(game.GetService, game, "VirtualInputManager")
+    local point, onScreen = camera:WorldToViewportPoint(position)
+    if ok and input and onScreen then
+        local sent = pcall(function()
+            input:SendMouseMoveEvent(point.X, point.Y, game)
+            input:SendMouseButtonEvent(point.X, point.Y, 0, true, game, 0)
+        end)
+        if sent then
+            task.delay(0.05, function()
+                pcall(function()
+                    input:SendMouseButtonEvent(point.X, point.Y, 0, false, game, 0)
+                end)
+            end)
+            return string.format("VirtualInputManager at %d,%d", point.X, point.Y)
+        end
+    end
+    if mouse1click then
+        mouse1click() -- clicks where the mouse already is: needs shift lock
+        return "mouse1click (use shift lock)"
+    end
+    gun:Activate()
+    return "Tool:Activate only (no click function available)"
 end
 
 local function autoShoot()
     if os.clock() - lastShot < Config.ShotCooldown then return end
     local character, humanoid = characterOf(localPlayer)
+    if not character then return setShootStatus("you are not alive") end
     local gun = findTool(localPlayer, Config.Names.Gun)
-    if not character or not gun then return end
-    local targetCharacter, position = murdererAim()
-    if not targetCharacter then return end
+    if not gun then return setShootStatus("no tool named " .. Config.Names.Gun) end
+    local targetCharacter, position, targetRoot = murdererAim()
+    if not targetCharacter then return setShootStatus("murderer not found") end
 
     if gun.Parent ~= character then
         humanoid:EquipTool(gun)
-        return -- shoot on a later tick, after the equip has happened
+        lastShot = os.clock() - Config.ShotCooldown + 0.3 -- let the equip finish
+        return setShootStatus("equipping gun")
     end
 
     if State.Wallbang and Config.FireShot then
-        local _, _, targetRoot = characterOf(playerWithRole("Murderer"))
-        if not targetRoot then return end
         local origin = position + targetRoot.CFrame.LookVector * Config.WallbangStandoff
         lastShot = os.clock()
         Config.FireShot(gun, origin, position)
-        return
+        return setShootStatus("sent FireShot (wallbang)")
     end
 
-    if not hasLineOfSight(targetCharacter, position) then return end
+    local visible, blocker = hasLineOfSight(targetCharacter, position)
+    if not visible then return setShootStatus("blocked by " .. blocker) end
     lastShot = os.clock()
     if Config.FireShot then
         local head = character:FindFirstChild("Head")
         if head then Config.FireShot(gun, head.Position, position) end
-    else
-        -- Fallback: assumes the gun fires from Tool.Activated toward the mouse.
-        -- Needs shift lock or first person so the mouse is at screen centre.
-        local camera = Workspace.CurrentCamera
-        camera.CFrame = CFrame.lookAt(camera.CFrame.Position, position)
-        task.defer(function()
-            if alive and gun.Parent == character then gun:Activate() end
-        end)
+        return setShootStatus("sent FireShot")
     end
+
+    -- Hide the menu so the click cannot land on it.
+    local wasVisible = State.Window.Visible
+    State.Window.Visible = false
+    task.delay(0.15, function()
+        if alive then State.Window.Visible = wasVisible end
+    end)
+    task.defer(function()
+        if alive and gun.Parent == character then
+            setShootStatus("clicked: " .. clickAt(gun, position))
+        end
+    end)
 end
 
 ---------------------------------------------------------------- ESP
@@ -307,6 +354,7 @@ local white = Color3.new(1, 1, 1)
 
 local window = make("Frame", { Size = UDim2.fromOffset(440, 290), Position = UDim2.new(0.5, -220, 0.5, -145),
     BackgroundColor3 = dark, BorderSizePixel = 0 }, gui)
+State.Window = window
 local title = make("TextLabel", { Size = UDim2.new(1, 0, 0, 30), BackgroundColor3 = accent, BorderSizePixel = 0,
     Text = "MM2 Hub  (RightShift hides)", TextColor3 = white, Font = Enum.Font.GothamBold, TextSize = 14 }, window)
 local tabBar = make("Frame", { Size = UDim2.new(0, 100, 1, -30), Position = UDim2.fromOffset(0, 30),
@@ -367,6 +415,9 @@ local tp, settings, misc, general = addTab("Teleport"), addTab("Settings"), addT
 local murdererLabel = row(main, "TextLabel", "Murderer: ?")
 local sheriffLabel = row(main, "TextLabel", "Sheriff: ?")
 local dropLabel = row(main, "TextLabel", "Gun drop: none")
+local shootLabel = row(main, "TextLabel", "Auto shoot: off")
+shootLabel.TextWrapped = true
+shootLabel.Size = UDim2.new(1, -6, 0, 44)
 addToggle(main, "Auto pickup gun", "AutoPickup")
 
 addToggle(esp, "Role ESP", "RoleEsp")
@@ -494,6 +545,7 @@ connect(RunService.Heartbeat, function()
     sheriffLabel.Text = "Sheriff: " .. (sheriff and sheriff.Name or "unknown")
     dropLabel.Text = "Gun drop: " .. (dropPart() and "ON THE FLOOR" or "none")
 
+    shootLabel.Text = "Auto shoot: " .. (State.AutoShoot and (State.ShootStatus or "waiting") or "off")
     updateEsp()
     if State.AutoPickup and dropPart() and os.clock() - lastPickup >= Config.PickupCooldown then
         lastPickup = os.clock()
