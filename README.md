@@ -1112,6 +1112,173 @@ task.spawn(function()
     end
 end)
 
+---------------------------------------------------------------- skin changer (visual, this client only)
+
+local skinTab = addTab("Skins", Color3.fromRGB(230, 90, 200))
+local styles = {
+    { name = "Default" },
+    { name = "Gold", color = Color3.fromRGB(255, 200, 40), material = Enum.Material.Metal },
+    { name = "Neon red", color = red, material = Enum.Material.Neon },
+    { name = "Ice", color = Color3.fromRGB(150, 220, 255), material = Enum.Material.Glass },
+    { name = "Chroma", material = Enum.Material.Neon, chroma = true },
+}
+local skins = { Knife = { list = {}, index = 1 }, Gun = { list = {}, index = 1 } }
+for _, entry in pairs(skins) do
+    for _, style in ipairs(styles) do table.insert(entry.list, style) end
+end
+local worn = {} -- [tool] = { choice, model, hidden = { [part] = transparency } }
+
+local function removeSkin(tool)
+    local record = worn[tool]
+    if not record then return end
+    if record.model then record.model:Destroy() end
+    for part, transparency in pairs(record.hidden) do
+        if part.Parent then part.Transparency = transparency end
+    end
+    worn[tool] = nil
+end
+
+local function removeAllSkins()
+    for tool in pairs(worn) do removeSkin(tool) end
+end
+
+-- A copy of a handle that can only be looked at.
+local function cosmeticCopy(handle)
+    local wasArchivable = handle.Archivable
+    handle.Archivable = true
+    local copy = handle:Clone()
+    handle.Archivable = wasArchivable
+    if not copy then return nil end
+    for _, object in ipairs(copy:GetDescendants()) do
+        if not (object:IsA("BasePart") or object:IsA("DataModelMesh") or object:IsA("SurfaceAppearance")
+            or object:IsA("Decal") or object:IsA("WeldConstraint") or object:IsA("Weld")) then
+            object:Destroy()
+        end
+    end
+    local parts = { copy }
+    for _, object in ipairs(copy:GetDescendants()) do
+        if object:IsA("BasePart") then table.insert(parts, object) end
+    end
+    for _, part in ipairs(parts) do
+        part.Anchored = false
+        part.CanCollide = false
+        part.CanTouch = false
+        part.CanQuery = false
+        part.Massless = true
+    end
+    return copy, parts
+end
+
+local function paint(parts, choice)
+    if not choice.material then return end
+    for _, part in ipairs(parts) do
+        part.Material = choice.material
+        if choice.color then part.Color = choice.color end
+        if part:IsA("MeshPart") then part.TextureID = "" end
+        for _, child in ipairs(part:GetChildren()) do
+            if child:IsA("SpecialMesh") then child.TextureId = "" end
+            if child:IsA("SurfaceAppearance") then child:Destroy() end
+        end
+    end
+end
+
+local function applySkin(tool, choice)
+    if worn[tool] and worn[tool].choice == choice then return end
+    removeSkin(tool)
+    if choice.name == "Default" then return end
+    local handle = tool:FindFirstChild("Handle")
+    if not handle or not handle:IsA("BasePart") then return end
+    local copy, parts = cosmeticCopy(choice.template or handle)
+    if not copy then return end
+
+    local hidden = {}
+    for _, object in ipairs(tool:GetDescendants()) do
+        if object:IsA("BasePart") then
+            hidden[object] = object.Transparency
+            object.Transparency = 1
+        end
+    end
+    paint(parts, choice)
+    copy.Name = "SkinCopy"
+    copy.CFrame = handle.CFrame
+    local weld = Instance.new("WeldConstraint")
+    weld.Part0 = handle
+    weld.Part1 = copy
+    weld.Parent = copy
+    copy.Parent = tool
+    worn[tool] = { choice = choice, model = copy, hidden = hidden }
+end
+
+local skinStatus = row(skinTab, "TextLabel", "Skins change what you see. Others see your real weapon.", 46)
+addToggle(skinTab, "Skin changer", "Skins", function(on)
+    if not on then removeAllSkins() end
+end)
+
+local function addCycle(kind)
+    local button
+    button = addButton(skinTab, kind .. " skin: Default", function()
+        local entry = skins[kind]
+        entry.index = entry.index % #entry.list + 1
+        button.Text = kind .. " skin: " .. entry.list[entry.index].name
+    end)
+end
+addCycle("Knife")
+addCycle("Gun")
+
+-- Copies the look of weapons other players currently have.
+addButton(skinTab, "Copy players' weapon skins", function()
+    local added = 0
+    for _, player in ipairs(Players:GetPlayers()) do
+        if player ~= localPlayer then
+            for kind, entry in pairs(skins) do
+                local tool = findTool(player, Config.Names[kind])
+                local handle = tool and tool:FindFirstChild("Handle")
+                if handle and handle:IsA("BasePart") then
+                    local name = "from " .. player.Name
+                    local known = false
+                    for _, choice in ipairs(entry.list) do
+                        if choice.name == name then known = true end
+                    end
+                    local template = not known and cosmeticCopy(handle)
+                    if template then
+                        table.insert(entry.list, { name = name, template = template })
+                        added = added + 1
+                    end
+                end
+            end
+        end
+    end
+    skinStatus.Text = "Copied " .. added .. " new skin(s). Tap Knife or Gun skin to pick."
+end)
+
+task.spawn(function()
+    while alive do
+        if State.Skins then
+            for tool in pairs(worn) do
+                if not tool.Parent then removeSkin(tool) end
+            end
+            for kind, entry in pairs(skins) do
+                local tool = findTool(localPlayer, Config.Names[kind])
+                if tool then applySkin(tool, entry.list[entry.index]) end
+            end
+        end
+        task.wait(0.3)
+    end
+    removeAllSkins()
+end)
+
+connect(RunService.Heartbeat, function()
+    for _, record in pairs(worn) do
+        if record.choice.chroma and record.model then
+            local color = Color3.fromHSV(os.clock() * 0.25 % 1, 0.9, 1)
+            record.model.Color = color
+            for _, object in ipairs(record.model:GetDescendants()) do
+                if object:IsA("BasePart") then object.Color = color end
+            end
+        end
+    end
+end)
+
 ---------------------------------------------------------------- loops
 
 connect(Workspace.DescendantAdded, function(object)
