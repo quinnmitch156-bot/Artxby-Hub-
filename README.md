@@ -25,6 +25,14 @@ local Config = {
     WalkSpeed = 24,
     JumpPower = 65,
     AimSmoothing = 18,
+    FlySpeed = 50,
+    HideDepth = 12,          -- studs below your real position that others receive, untuned
+    DodgeRadius = 25,        -- studs, invincibility triggers inside this, untuned
+    ShotExposeTime = 0.3,    -- seconds un-hidden around a shot, untuned
+    FlingSeconds = 3,
+    WallbangDistance = 8,    -- studs behind the murderer for the wallbang hop, untuned
+    ReplicateDelay = 0.25,   -- seconds for the server to see a teleport, untuned
+    KillTimePerTarget = 1.5,
 }
 
 local shared_env = (getgenv and getgenv()) or _G
@@ -42,6 +50,13 @@ local gunDrop = nil
 local savedCFrame = nil
 local lastShot, lastPickup, lastScan = 0, 0, 0
 local alive = true
+local realCFrame = nil      -- set while the server is being sent a hidden position
+local exposedUntil = 0
+local flinging = false
+local busy = false          -- a teleport action owns the character
+local flyParts = nil
+local restoreCollisionNow
+local expose                -- assigned in the hide section
 
 local function connect(signal, fn)
     local c = signal:Connect(fn)
@@ -94,6 +109,7 @@ end
 local function teleport(cframe)
     local character = characterOf(localPlayer)
     if not character then return false end
+    realCFrame = nil -- otherwise the unhide step would undo the teleport
     character:PivotTo(cframe)
     return true
 end
@@ -109,6 +125,9 @@ local function pickupGun()
     local part = dropPart()
     local _, _, root = characterOf(localPlayer)
     if not part or not root or roleOf(localPlayer) ~= "Innocent" then return end
+    if realCFrame or State.Invisible then
+        expose(0.6)
+    end
     if firetouchinterest then
         firetouchinterest(root, part, 0)
         firetouchinterest(root, part, 1)
@@ -119,6 +138,205 @@ local function pickupGun()
     task.delay(0.25, function()
         if alive and root.Parent then teleport(back) end
     end)
+end
+
+---------------------------------------------------------------- hide, fly, fling
+
+local function unhide()
+    if not realCFrame then return end
+    local _, _, root = characterOf(localPlayer)
+    if root then root.CFrame = realCFrame end
+    realCFrame = nil
+end
+
+function expose(seconds)
+    exposedUntil = math.max(exposedUntil, os.clock() + seconds)
+    unhide()
+end
+
+local function shouldHide()
+    if flinging or busy or os.clock() < exposedUntil then return false end
+    if State.Invisible then return true end
+    if not State.Invincible or roleOf(localPlayer) == "Murderer" then return false end
+    local murderer = playerWithRole("Murderer")
+    local _, _, mine = characterOf(localPlayer)
+    if not murderer or not mine then return false end
+    local _, _, theirs = characterOf(murderer)
+    return theirs ~= nil and (theirs.Position - mine.Position).Magnitude <= Config.DodgeRadius
+end
+
+local function stopFly()
+    if not flyParts then return end
+    flyParts.velocity:Destroy()
+    flyParts.attachment:Destroy()
+    if flyParts.humanoid.Parent then flyParts.humanoid.PlatformStand = false end
+    flyParts = nil
+end
+
+local function updateFly()
+    local _, humanoid, root = characterOf(localPlayer)
+    if not State.Fly or flinging or not root then return stopFly() end
+    if flyParts and flyParts.root ~= root then stopFly() end
+    if not flyParts then
+        local attachment = Instance.new("Attachment")
+        attachment.Parent = root
+        local velocity = Instance.new("LinearVelocity")
+        velocity.Attachment0 = attachment
+        velocity.RelativeTo = Enum.ActuatorRelativeTo.World
+        velocity.MaxForce = math.huge
+        velocity.Parent = root
+        flyParts = { root = root, humanoid = humanoid, attachment = attachment, velocity = velocity }
+    end
+    humanoid.PlatformStand = true
+
+    local direction = Vector3.zero
+    if not UserInputService:GetFocusedTextBox() then
+        local look = Workspace.CurrentCamera.CFrame
+        local function down(key) return UserInputService:IsKeyDown(key) end
+        if down(Enum.KeyCode.W) then direction = direction + look.LookVector end
+        if down(Enum.KeyCode.S) then direction = direction - look.LookVector end
+        if down(Enum.KeyCode.D) then direction = direction + look.RightVector end
+        if down(Enum.KeyCode.A) then direction = direction - look.RightVector end
+        if down(Enum.KeyCode.Space) then direction = direction + Vector3.yAxis end
+        if down(Enum.KeyCode.LeftControl) then direction = direction - Vector3.yAxis end
+    end
+    if direction.Magnitude > 0 then direction = direction.Unit end
+    flyParts.velocity.VectorVelocity = direction * Config.FlySpeed
+end
+
+local function fling(role)
+    if flinging or busy then return end
+    local target = playerWithRole(role)
+    local _, _, root = characterOf(localPlayer)
+    if not target or not root then return end
+    unhide()
+    flinging = true
+    stopFly()
+    restoreCollisionNow()
+    local back = root.CFrame
+    task.spawn(function()
+        local started, spin = os.clock(), 0
+        while alive and os.clock() - started < Config.FlingSeconds do
+            local _, _, theirs = characterOf(target)
+            if not theirs or not root.Parent or theirs.AssemblyLinearVelocity.Magnitude > 200 then break end
+            spin = spin + 1
+            local jitter = Vector3.new(math.cos(spin), 0, math.sin(spin)) * 1.2
+            root.CFrame = CFrame.new(theirs.Position + jitter) * CFrame.Angles(0, spin, 0)
+            root.AssemblyLinearVelocity = Vector3.new(9000, 9000, 9000)
+            root.AssemblyAngularVelocity = Vector3.new(0, 90000, 0)
+            RunService.Heartbeat:Wait()
+        end
+        -- Hold still for a few frames so the spin does not carry over.
+        for _ = 1, 10 do
+            if not root.Parent then break end
+            root.AssemblyLinearVelocity = Vector3.zero
+            root.AssemblyAngularVelocity = Vector3.zero
+            root.CFrame = back
+            RunService.Heartbeat:Wait()
+        end
+        flinging = false
+    end)
+end
+
+---------------------------------------------------------------- shot capture
+
+local capturing = false
+
+local function positionOf(value)
+    if typeof(value) == "Vector3" then return value end
+    if typeof(value) == "CFrame" then return value.Position end
+    return nil
+end
+
+local function recordCall(remote, method, args)
+    if not capturing then return end
+    local gun = findTool(localPlayer, Config.Names.Gun)
+    local _, _, root = characterOf(localPlayer)
+    if not gun or not root then return end
+
+    local vectors, described = {}, {}
+    for i = 1, args.n do
+        described[i] = typeof(args[i]) .. " " .. tostring(args[i])
+        local position = positionOf(args[i])
+        if position then
+            table.insert(vectors, { index = i, distance = (position - root.Position).Magnitude })
+        end
+    end
+    print("[capture]", method, remote:GetFullName(), table.concat(described, " | "))
+
+    -- Only a remote inside the gun is trusted as the shot.
+    if #vectors == 0 or not remote:IsDescendantOf(gun) then return end
+
+    table.sort(vectors, function(a, b) return a.distance < b.distance end)
+    local targetIndex = vectors[#vectors].index
+    local originIndex = nil
+    if #vectors > 1 and vectors[1].distance < 10 then originIndex = vectors[1].index end
+
+    local path, node = {}, remote
+    while node ~= gun do
+        table.insert(path, 1, node.Name)
+        node = node.Parent
+    end
+
+    Config.FireShot = function(currentGun, origin, target)
+        local current = currentGun
+        for _, name in ipairs(path) do
+            current = current and current:FindFirstChild(name)
+        end
+        if not current then
+            warn("[auto shoot] captured remote not found on this gun")
+            return
+        end
+        local call = table.pack(table.unpack(args, 1, args.n))
+        if typeof(call[targetIndex]) == "CFrame" then
+            call[targetIndex] = CFrame.new(target)
+        else
+            call[targetIndex] = target
+        end
+        if originIndex then
+            if typeof(call[originIndex]) == "CFrame" then
+                call[originIndex] = CFrame.lookAt(origin, target)
+            else
+                call[originIndex] = origin
+            end
+        end
+        task.spawn(function()
+            if method == "InvokeServer" then
+                current:InvokeServer(table.unpack(call, 1, call.n))
+            else
+                current:FireServer(table.unpack(call, 1, call.n))
+            end
+        end)
+    end
+    Config.CanWallbang = originIndex ~= nil
+    capturing = false
+    State.ShootStatus = "shot captured" .. (originIndex and "" or " (no origin argument: no wallbang)")
+    print("[capture]", State.ShootStatus)
+end
+
+local function startCapture()
+    if not (hookmetamethod and getnamecallmethod) then
+        return "executor lacks hookmetamethod"
+    end
+    if not shared_env.MM2HubHooked then
+        local original
+        local function handler(self, ...)
+            local sink = shared_env.MM2HubSink
+            if sink and not (checkcaller and checkcaller()) then
+                -- Read the method before anything else can overwrite it.
+                local method = getnamecallmethod()
+                if (method == "FireServer" or method == "InvokeServer") and typeof(self) == "Instance" then
+                    task.defer(sink, self, method, table.pack(...))
+                end
+            end
+            return original(self, ...)
+        end
+        original = hookmetamethod(game, "__namecall", newcclosure and newcclosure(handler) or handler)
+        shared_env.MM2HubHooked = true
+    end
+    shared_env.MM2HubSink = recordCall
+    capturing = true
+    return "now shoot once by hand"
 end
 
 ---------------------------------------------------------------- shooting
@@ -183,7 +401,41 @@ local function clickAt(gun, position)
     return "Tool:Activate only (no click function available)"
 end
 
+-- Hop next to the murderer, shoot, hop back. Walls do not matter from there.
+local function wallbangShot(gun)
+    busy = true
+    unhide()
+    local character, _, root = characterOf(localPlayer)
+    if not root then busy = false return end
+    local back = root.CFrame
+    local wasVisible = State.Window.Visible
+    State.Window.Visible = false
+    task.spawn(function()
+        local ok, err = pcall(function()
+            local _, position, targetRoot = murdererAim()
+            if not position then return end
+            teleport(targetRoot.CFrame * CFrame.new(0, 0, Config.WallbangDistance))
+            task.wait(Config.ReplicateDelay)
+            _, position = murdererAim()
+            if not alive or not position or gun.Parent ~= character then return end
+            if Config.FireShot then
+                local head = character:FindFirstChild("Head")
+                if head then Config.FireShot(gun, head.Position, position) end
+                setShootStatus("wallbang: sent captured shot")
+            else
+                setShootStatus("wallbang clicked: " .. clickAt(gun, position))
+            end
+            task.wait(Config.ReplicateDelay)
+        end)
+        if not ok then warn("[wallbang]", err) end
+        if alive and root.Parent then teleport(back) end
+        if alive then State.Window.Visible = wasVisible end
+        busy = false
+    end)
+end
+
 local function autoShoot()
+    if busy or flinging then return end
     if os.clock() - lastShot < Config.ShotCooldown then return end
     local character, humanoid = characterOf(localPlayer)
     if not character then return setShootStatus("you are not alive") end
@@ -198,15 +450,21 @@ local function autoShoot()
         return setShootStatus("equipping gun")
     end
 
-    if State.Wallbang and Config.FireShot then
-        local origin = position + targetRoot.CFrame.LookVector * Config.WallbangStandoff
-        lastShot = os.clock()
-        Config.FireShot(gun, origin, position)
-        return setShootStatus("sent FireShot (wallbang)")
+    if shouldHide() or realCFrame then
+        -- Show the server our real position briefly, then shoot on a later tick.
+        expose(Config.ShotExposeTime)
+        lastShot = os.clock() - Config.ShotCooldown + 0.15
+        return setShootStatus("un-hiding to shoot")
     end
 
     local visible, blocker = hasLineOfSight(targetCharacter, position)
-    if not visible then return setShootStatus("blocked by " .. blocker) end
+    if not visible then
+        if State.Wallbang then
+            lastShot = os.clock()
+            return wallbangShot(gun)
+        end
+        return setShootStatus("blocked by " .. blocker)
+    end
     lastShot = os.clock()
     if Config.FireShot then
         local head = character:FindFirstChild("Head")
@@ -226,6 +484,52 @@ local function autoShoot()
         end
     end)
 end
+
+---------------------------------------------------------------- murderer
+
+local function killAllPass()
+    local character, humanoid, root = characterOf(localPlayer)
+    local knife = findTool(localPlayer, Config.Names.Knife)
+    if not character or not knife then return end
+    busy = true
+    unhide()
+    local back = root.CFrame
+    local wasVisible = State.Window.Visible
+    State.Window.Visible = false
+
+    local ok, err = pcall(function()
+        for _, player in ipairs(Players:GetPlayers()) do
+            local started = os.clock()
+            while alive and State.KillAll and player ~= localPlayer
+                and os.clock() - started < Config.KillTimePerTarget do
+                local _, _, targetRoot = characterOf(player)
+                if not targetRoot or not root.Parent or humanoid.Health <= 0 then break end
+                if knife.Parent ~= character then humanoid:EquipTool(knife) end
+                teleport(targetRoot.CFrame * CFrame.new(0, 0, 2))
+                task.wait(Config.ReplicateDelay)
+                if not targetRoot.Parent then break end
+                clickAt(knife, targetRoot.Position)
+                local handle = knife:FindFirstChild("Handle")
+                if handle and firetouchinterest then
+                    firetouchinterest(handle, targetRoot, 0)
+                    firetouchinterest(handle, targetRoot, 1)
+                end
+                task.wait(0.15)
+            end
+        end
+    end)
+    if not ok then warn("[kill all]", err) end
+    if alive and root.Parent then teleport(back) end
+    if alive then State.Window.Visible = wasVisible end
+    busy = false
+end
+
+task.spawn(function()
+    while alive do
+        if State.KillAll and not busy and not flinging then killAllPass() end
+        task.wait(1)
+    end
+end)
 
 ---------------------------------------------------------------- ESP
 
@@ -332,6 +636,7 @@ local function restoreCollision()
     end
     collisionRestore = {}
 end
+restoreCollisionNow = restoreCollision
 
 ---------------------------------------------------------------- menu
 
@@ -399,7 +704,7 @@ local function addToggle(page, text, key, onChange, canEnable)
     local button = row(page, "TextButton", text .. ": OFF")
     connect(button.Activated, function()
         if not State[key] and canEnable and not canEnable() then
-            button.Text = text .. ": needs Config.FireShot"
+            button.Text = text .. ": capture a shot first"
             return
         end
         State[key] = not State[key]
@@ -425,7 +730,12 @@ addToggle(esp, "Dropped gun ESP", "GunEsp")
 
 addToggle(aim, "Auto shoot murderer", "AutoShoot")
 addToggle(aim, "Aim at murderer (hold RMB)", "AimAssist")
-addToggle(aim, "Wallbang (auto shoot)", "Wallbang", nil, function() return Config.FireShot ~= nil end)
+addToggle(aim, "Wallbang (auto shoot)", "Wallbang")
+addToggle(aim, "Kill all (when murderer)", "KillAll")
+local captureButton
+captureButton = addButton(aim, "Capture shot (then shoot once)", function()
+    captureButton.Text = "Capture: " .. startCapture()
+end)
 
 addButton(tp, "To dropped gun", function()
     local part = dropPart()
@@ -450,7 +760,18 @@ end)
 addToggle(general, "Noclip", "Noclip", function(on)
     if not on then restoreCollision() end
 end)
+addToggle(general, "Fly (WASD, Space, LCtrl)", "Fly", function(on)
+    if not on then stopFly() end
+end)
+addToggle(general, "Invisible", "Invisible", function(on)
+    if not on then unhide() end
+end)
+addToggle(general, "Invincibility (hide near murderer)", "Invincible", function(on)
+    if not on then unhide() end
+end)
 
+addButton(misc, "Fling murderer", function() fling("Murderer") end)
+addButton(misc, "Fling sheriff / hero", function() fling("Sheriff") end)
 addButton(misc, "Dump names to console (F9)", function()
     for _, player in ipairs(Players:GetPlayers()) do
         local holders = {}
@@ -474,6 +795,11 @@ local function unload()
     if not alive then return end
     alive = false
     RunService:UnbindFromRenderStep("MM2HubAim")
+    RunService:UnbindFromRenderStep("MM2HubUnhide")
+    capturing = false
+    shared_env.MM2HubSink = nil
+    unhide()
+    stopFly()
     for _, c in ipairs(connections) do c:Disconnect() end
     restoreSpeed()
     restoreJump()
@@ -554,8 +880,27 @@ connect(RunService.Heartbeat, function()
     if State.AutoShoot then autoShoot() end
 end)
 
+connect(RunService.Heartbeat, function()
+    updateFly()
+    if not shouldHide() then return unhide() end
+    local _, _, root = characterOf(localPlayer)
+    if not root then
+        realCFrame = nil
+        return
+    end
+    realCFrame = realCFrame or root.CFrame
+    root.CFrame = realCFrame - Vector3.new(0, Config.HideDepth, 0)
+end)
+
+-- Put the character back before physics and camera run on this client.
+RunService:BindToRenderStep("MM2HubUnhide", Enum.RenderPriority.First.Value, function()
+    local _, _, root = characterOf(localPlayer)
+    if realCFrame and root then root.CFrame = realCFrame end
+    realCFrame = nil
+end)
+
 connect(RunService.Stepped, function()
-    if not State.Noclip then return end
+    if not State.Noclip or flinging then return end
     local character = localPlayer.Character
     if not character then return end
     for _, part in ipairs(character:GetDescendants()) do
