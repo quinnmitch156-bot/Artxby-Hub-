@@ -16,6 +16,10 @@ local Config = {
     -- Set to function(gun, originPosition, targetPosition) once you have captured
     -- the real shot call. nil = unset.
     FireShot = nil,
+    ThrowKnife = nil,        -- captured in game, same signature as FireShot
+    KnifeSpeed = 100,        -- studs per second used for lead, unmeasured
+    KnifeRange = 300,        -- studs, keeps auto throw off far-away (lobby) players
+    ThrowCooldown = 2,
 
     MenuKey = Enum.KeyCode.RightShift,
     ShotCooldown = 1.0,      -- seconds, untuned
@@ -354,8 +358,9 @@ local function positionOf(value)
 end
 
 local function recordCall(remote, method, args)
-    if not capturing then return end
-    local gun = findTool(localPlayer, Config.Names.Gun)
+    local kind = capturing
+    if not kind then return end
+    local gun = findTool(localPlayer, Config.Names[kind])
     local _, _, root = characterOf(localPlayer)
     if not gun or not root then return end
 
@@ -383,7 +388,7 @@ local function recordCall(remote, method, args)
         node = node.Parent
     end
 
-    Config.FireShot = function(currentGun, origin, target)
+    local replay = function(currentGun, origin, target)
         local current = currentGun
         for _, name in ipairs(path) do
             current = current and current:FindFirstChild(name)
@@ -413,13 +418,20 @@ local function recordCall(remote, method, args)
             end
         end)
     end
-    Config.CanWallbang = originIndex ~= nil
     capturing = false
+    if kind == "Knife" then
+        Config.ThrowKnife = replay
+        State.ThrowStatus = "throw captured"
+        print("[capture]", State.ThrowStatus)
+        return
+    end
+    Config.FireShot = replay
+    Config.CanWallbang = originIndex ~= nil
     State.ShootStatus = "shot captured" .. (originIndex and "" or " (no origin argument: no wallbang)")
     print("[capture]", State.ShootStatus)
 end
 
-local function startCapture()
+local function startCapture(kind)
     if not (hookmetamethod and getnamecallmethod) then
         return "executor lacks hookmetamethod"
     end
@@ -440,8 +452,8 @@ local function startCapture()
         shared_env.MM2HubHooked = true
     end
     shared_env.MM2HubSink = recordCall
-    capturing = true
-    return "now shoot once by hand"
+    capturing = kind
+    return kind == "Knife" and "now throw once by hand" or "now shoot once by hand"
 end
 
 ---------------------------------------------------------------- shooting
@@ -961,13 +973,28 @@ methodButton = addButton(sheriffTab, "Shot method: " .. shootMethods[Config.Shoo
 end)
 local captureButton
 captureButton = addButton(sheriffTab, "Capture shot (then shoot once)", function()
-    captureButton.Text = "Capture: " .. startCapture()
+    captureButton.Text = "Capture: " .. startCapture("Gun")
 end)
 addButton(sheriffTab, "Fling murderer", function() fling("Murderer") end)
 addButton(tp, "Teleport to murderer", function() teleportToRole("Murderer") end)
-addButton(tp, "Teleport to dropped gun", function()
+local gunButton
+gunButton = addButton(tp, "Teleport to dropped gun", function()
     local part = dropPart()
-    if part then teleport(part.CFrame) end
+    if not part then
+        gunButton.Text = "No dropped gun found"
+        return
+    end
+    evadePausedUntil = os.clock() + 2
+    if not teleport(part.CFrame) then
+        gunButton.Text = "No living character to teleport"
+        return
+    end
+    task.delay(1, function()
+        if not alive then return end
+        gunButton.Text = findTool(localPlayer, Config.Names.Gun)
+            and "Got the gun. Hold it to shoot"
+            or "No gun received. Teleport to dropped gun"
+    end)
 end)
 
 addToggle(esp, "Role ESP", "RoleEsp")
@@ -1023,6 +1050,7 @@ local function unload()
     if not alive then return end
     alive = false
     RunService:UnbindFromRenderStep("MM2HubAim")
+    RunService:UnbindFromRenderStep("MM2HubKnife")
     RunService:UnbindFromRenderStep("MM2HubUnhide")
     capturing = false
     shared_env.MM2HubSink = nil
@@ -1203,6 +1231,87 @@ task.spawn(function()
         task.wait(0.2)
     end
     restoreExtras()
+end)
+
+---------------------------------------------------------------- knife throw aimbot
+
+-- Sheriff first, otherwise the nearest visible player in range.
+local function knifeTarget()
+    local _, _, mine = characterOf(localPlayer)
+    if not mine then return nil end
+    local best, bestDistance = nil, Config.KnifeRange
+    for _, player in ipairs(Players:GetPlayers()) do
+        local character, _, root = characterOf(player)
+        if player ~= localPlayer and character then
+            local distance = (root.Position - mine.Position).Magnitude
+            if distance <= Config.KnifeRange then
+                local lead = root.AssemblyLinearVelocity * (distance / Config.KnifeSpeed)
+                local position = root.Position + lead
+                if hasLineOfSight(character, root.Position) then
+                    if roleOf(player) == "Sheriff" then return position end
+                    if distance < bestDistance then best, bestDistance = position, distance end
+                end
+            end
+        end
+    end
+    return best
+end
+
+local function heldKnife()
+    local character = characterOf(localPlayer)
+    local knife = findTool(localPlayer, Config.Names.Knife)
+    if knife and knife.Parent == character then return knife, character end
+    return nil
+end
+
+addToggle(murdererTab, "Knife aim (hold RMB)", "KnifeAim")
+addToggle(murdererTab, "Auto knife throw", "AutoThrow")
+local throwButton
+throwButton = addButton(murdererTab, "Capture throw (then throw once)", function()
+    throwButton.Text = "Capture: " .. startCapture("Knife")
+end)
+local throwLabel = row(murdererTab, "TextLabel", "Auto throw: off", 46)
+
+RunService:BindToRenderStep("MM2HubKnife", Enum.RenderPriority.Camera.Value + 2, function(dt)
+    if not State.KnifeAim or busy or UserInputService:GetFocusedTextBox()
+        or not UserInputService:IsMouseButtonPressed(Enum.UserInputType.MouseButton2)
+        or not heldKnife() then
+        return
+    end
+    local position = knifeTarget()
+    if not position then return end
+    local camera = Workspace.CurrentCamera
+    local goal = CFrame.lookAt(camera.CFrame.Position, position)
+    camera.CFrame = camera.CFrame:Lerp(goal, 1 - math.exp(-Config.AimSmoothing * dt))
+end)
+
+task.spawn(function()
+    local lastThrow = 0
+    while alive do
+        task.wait(0.1)
+        local status = "off"
+        if State.AutoThrow then
+            local knife, character = heldKnife()
+            if not Config.ThrowKnife then
+                status = State.ThrowStatus or "capture a throw first"
+            elseif not knife then
+                status = "hold your knife"
+            elseif not busy and not flinging and os.clock() - lastThrow >= Config.ThrowCooldown then
+                local position = knifeTarget()
+                local head = character:FindFirstChild("Head")
+                if position and head then
+                    lastThrow = os.clock()
+                    Config.ThrowKnife(knife, head.Position, position)
+                    status = "threw"
+                else
+                    status = "no visible target"
+                end
+            else
+                status = "waiting"
+            end
+        end
+        throwLabel.Text = "Auto throw: " .. status
+    end
 end)
 
 ---------------------------------------------------------------- loops
