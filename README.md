@@ -27,6 +27,8 @@ local Config = {
     WallbangStandoff = 3,    -- studs from the target to the spoofed origin, untuned
     PickupCooldown = 1.5,
     AlertRadius = 40,        -- studs
+    HitboxSize = 8,          -- studs
+    LowGravity = 60,
     SafeHeight = 250,        -- studs above where you turn the safe spot on, untuned
     ShootMethod = 1,         -- 1 VIM, 2 VIM with GUI inset, 3 mouse1click, 4 Activate
     WalkSpeed = 24,
@@ -803,7 +805,7 @@ local purple = Color3.fromRGB(150, 100, 255)
 local teal = Color3.fromRGB(40, 200, 170)
 local gold = Color3.fromRGB(240, 180, 50)
 
-local window = make("Frame", { Size = UDim2.fromOffset(500, 360), Position = UDim2.new(0.5, -250, 0.5, -180),
+local window = make("Frame", { Size = UDim2.fromOffset(500, 390), Position = UDim2.new(0.5, -250, 0.5, -195),
     BackgroundColor3 = dark, BorderSizePixel = 0, Active = true }, gui)
 round(window, 14)
 local border = outline(window, white, 2)
@@ -1264,17 +1266,48 @@ local function heldKnife()
     return nil
 end
 
-addToggle(murdererTab, "Knife aim (hold RMB)", "KnifeAim")
+addToggle(murdererTab, "Knife aim (while holding knife)", "KnifeAim")
 addToggle(murdererTab, "Auto knife throw", "AutoThrow")
 local throwButton
 throwButton = addButton(murdererTab, "Capture throw (then throw once)", function()
     throwButton.Text = "Capture: " .. startCapture("Knife")
 end)
+local throwInputs = { "E key", "hold right click", "left click" }
+local throwInput = 1
+local inputButton
+inputButton = addButton(murdererTab, "Throw input: " .. throwInputs[1], function()
+    throwInput = throwInput % #throwInputs + 1
+    inputButton.Text = "Throw input: " .. throwInputs[throwInput]
+end)
+
+local function simulateThrow(position)
+    local ok, input = pcall(game.GetService, game, "VirtualInputManager")
+    if not ok or not input then return "VirtualInputManager is not available" end
+    local camera = Workspace.CurrentCamera
+    camera.CFrame = CFrame.lookAt(camera.CFrame.Position, position)
+    local point, onScreen = camera:WorldToViewportPoint(position)
+    if not onScreen then return "target is off screen" end
+    local method = throwInput
+    local function press(down)
+        if method == 1 then
+            input:SendKeyEvent(down, Enum.KeyCode.E, false, game)
+        else
+            input:SendMouseButtonEvent(point.X, point.Y, method == 2 and 1 or 0, down, game, 0)
+        end
+    end
+    local sent, problem = pcall(function()
+        input:SendMouseMoveEvent(point.X, point.Y, game)
+        press(true)
+    end)
+    if not sent then return "input failed: " .. tostring(problem) end
+    task.delay(method == 2 and 0.8 or 0.1, function() pcall(press, false) end)
+    return "sent " .. throwInputs[method]
+end
+
 local throwLabel = row(murdererTab, "TextLabel", "Auto throw: off", 46)
 
 RunService:BindToRenderStep("MM2HubKnife", Enum.RenderPriority.Camera.Value + 2, function(dt)
     if not State.KnifeAim or busy or UserInputService:GetFocusedTextBox()
-        or not UserInputService:IsMouseButtonPressed(Enum.UserInputType.MouseButton2)
         or not heldKnife() then
         return
     end
@@ -1286,31 +1319,270 @@ RunService:BindToRenderStep("MM2HubKnife", Enum.RenderPriority.Camera.Value + 2,
 end)
 
 task.spawn(function()
-    local lastThrow = 0
+    local lastThrow, lastStatus = 0, "waiting"
     while alive do
         task.wait(0.1)
         local status = "off"
         if State.AutoThrow then
             local knife, character = heldKnife()
-            if not Config.ThrowKnife then
-                status = State.ThrowStatus or "capture a throw first"
-            elseif not knife then
+            if not knife then
                 status = "hold your knife"
-            elseif not busy and not flinging and os.clock() - lastThrow >= Config.ThrowCooldown then
+            elseif busy or flinging then
+                status = "waiting"
+            elseif os.clock() - lastThrow >= Config.ThrowCooldown then
                 local position = knifeTarget()
                 local head = character:FindFirstChild("Head")
-                if position and head then
-                    lastThrow = os.clock()
-                    Config.ThrowKnife(knife, head.Position, position)
-                    status = "threw"
-                else
+                if not position or not head then
                     status = "no visible target"
+                else
+                    lastThrow = os.clock()
+                    if Config.ThrowKnife then
+                        Config.ThrowKnife(knife, head.Position, position)
+                        lastStatus = "sent captured throw"
+                    else
+                        -- A click would land on the open menu at screen centre.
+                        if window.Visible and throwInput ~= 1 then
+                            lastStatus = "close the menu to throw"
+                        else
+                            lastStatus = simulateThrow(position)
+                        end
+                    end
+                    status = lastStatus
                 end
             else
-                status = "waiting"
+                status = lastStatus
             end
         end
         throwLabel.Text = "Auto throw: " .. status
+    end
+end)
+
+---------------------------------------------------------------- more features
+
+-- Tracers from you to each player, coloured by role.
+local tracers = {} -- [player] = { beam, from, to }
+local function removeTracer(player)
+    local tracer = tracers[player]
+    if not tracer then return end
+    tracer.beam:Destroy()
+    tracer.from:Destroy()
+    tracer.to:Destroy()
+    tracers[player] = nil
+end
+
+local function updateTracers()
+    local _, _, mine = characterOf(localPlayer)
+    for _, player in ipairs(Players:GetPlayers()) do
+        local character, _, root = characterOf(player)
+        if State.Tracers and mine and character and player ~= localPlayer then
+            local tracer = tracers[player]
+            if tracer and (tracer.from.Parent ~= mine or tracer.to.Parent ~= root) then
+                removeTracer(player)
+                tracer = nil
+            end
+            if not tracer then
+                local from, to = Instance.new("Attachment"), Instance.new("Attachment")
+                from.Parent, to.Parent = mine, root
+                local beam = Instance.new("Beam")
+                beam.Attachment0, beam.Attachment1 = from, to
+                beam.FaceCamera = true
+                beam.Width0, beam.Width1 = 0.08, 0.08
+                beam.Parent = espFolder
+                tracer = { beam = beam, from = from, to = to }
+                tracers[player] = tracer
+            end
+            tracer.beam.Color = ColorSequence.new(roleColors[roleOf(player)])
+        else
+            removeTracer(player)
+        end
+    end
+end
+addToggle(esp, "Tracer lines", "Tracers")
+connect(Players.PlayerRemoving, removeTracer)
+
+-- Announces the roles when a new murderer appears.
+local banner = make("TextLabel", { Size = UDim2.fromOffset(360, 50), Position = UDim2.new(0.5, -180, 0, 104),
+    BackgroundColor3 = card, TextColor3 = white, Font = Enum.Font.GothamBlack, TextSize = 14,
+    TextWrapped = true, Visible = false }, gui)
+round(banner, 10)
+outline(banner, purple, 2)
+addToggle(esp, "Round role announcement", "Announce")
+
+-- Bigger murderer hitbox. Only matters if the gun detects hits on your client.
+local enlarged = nil -- { part, size, transparency, collide }
+local function restoreHitbox()
+    if not enlarged then return end
+    if enlarged.part.Parent then
+        enlarged.part.Size = enlarged.size
+        enlarged.part.Transparency = enlarged.transparency
+        enlarged.part.CanCollide = enlarged.collide
+    end
+    enlarged = nil
+end
+local function updateHitbox()
+    local murderer = State.Hitbox and not flinging and playerWithRole("Murderer")
+    local root = nil
+    if murderer then
+        local _, _, found = characterOf(murderer)
+        root = found
+    end
+    if enlarged and enlarged.part ~= root then restoreHitbox() end
+    if root then
+        enlarged = enlarged or { part = root, size = root.Size,
+            transparency = root.Transparency, collide = root.CanCollide }
+        root.Size = Vector3.one * Config.HitboxSize
+        root.Transparency = 0.7
+        root.CanCollide = false
+    end
+end
+addToggle(sheriffTab, "Big murderer hitbox", "Hitbox", function(on)
+    if not on then restoreHitbox() end
+end)
+
+-- Low gravity
+local savedGravity = nil
+addToggle(movement, "Low gravity", "LowGravity", function(on)
+    if on then
+        savedGravity = savedGravity or Workspace.Gravity
+        Workspace.Gravity = Config.LowGravity
+    elseif savedGravity then
+        Workspace.Gravity = savedGravity
+        savedGravity = nil
+    end
+end)
+
+-- Teleport to a chosen player
+local chosen = nil
+local pickButton
+pickButton = addButton(tp, "Player: tap to choose", function()
+    local others = {}
+    for _, player in ipairs(Players:GetPlayers()) do
+        if player ~= localPlayer then table.insert(others, player) end
+    end
+    if #others == 0 then
+        chosen, pickButton.Text = nil, "No other players"
+        return
+    end
+    local index = table.find(others, chosen) or 0
+    chosen = others[index % #others + 1]
+    pickButton.Text = "Player: " .. chosen.Name
+end)
+addButton(tp, "Teleport to chosen player", function()
+    if not chosen then return end
+    local _, _, root = characterOf(chosen)
+    if root then teleport(root.CFrame * CFrame.new(0, 0, 4)) end
+end)
+
+-- FPS boost: switches off effects and shadows, and can put them back.
+local quietened = {}
+local savedShadows = nil
+local function restoreEffects()
+    for effect in pairs(quietened) do
+        if effect.Parent then effect.Enabled = true end
+    end
+    quietened = {}
+    if savedShadows ~= nil then
+        Lighting.GlobalShadows = savedShadows
+        savedShadows = nil
+    end
+end
+addToggle(settings, "FPS boost", "FpsBoost", function(on)
+    if not on then return restoreEffects() end
+    savedShadows = Lighting.GlobalShadows
+    Lighting.GlobalShadows = false
+    for _, object in ipairs(Workspace:GetDescendants()) do
+        if (object:IsA("ParticleEmitter") or object:IsA("Smoke") or object:IsA("Fire")
+            or object:IsA("Sparkles") or object:IsA("Trail")) and object.Enabled then
+            quietened[object] = true
+            object.Enabled = false
+        end
+    end
+end)
+
+task.spawn(function()
+    local lastMurderer, hideBannerAt = nil, 0
+    while alive do
+        updateTracers()
+        updateHitbox()
+        local murderer = playerWithRole("Murderer")
+        if State.Announce and murderer and murderer ~= lastMurderer then
+            local sheriff = playerWithRole("Sheriff")
+            banner.Text = "Murderer: " .. murderer.Name .. "\nSheriff: " .. (sheriff and sheriff.Name or "unknown")
+            banner.Visible = true
+            hideBannerAt = os.clock() + 5
+        end
+        lastMurderer = murderer
+        if os.clock() > hideBannerAt then banner.Visible = false end
+        task.wait(0.2)
+    end
+    for player in pairs(tracers) do removeTracer(player) end
+    restoreHitbox()
+    restoreEffects()
+    if savedGravity then Workspace.Gravity = savedGravity end
+end)
+
+---------------------------------------------------------------- troll
+
+local trollTab = addTab("Troll", Color3.fromRGB(255, 90, 160))
+local targetButton
+targetButton = addButton(trollTab, "Target: tap to choose", function()
+    local others = {}
+    for _, player in ipairs(Players:GetPlayers()) do
+        if player ~= localPlayer then table.insert(others, player) end
+    end
+    if #others == 0 then
+        chosen, targetButton.Text = nil, "No other players"
+        return
+    end
+    chosen = others[(table.find(others, chosen) or 0) % #others + 1]
+    targetButton.Text = "Target: " .. chosen.Name
+end)
+addToggle(trollTab, "Orbit target", "Orbit")
+addToggle(trollTab, "Follow target", "Follow")
+addToggle(trollTab, "Sit on target's head", "HeadSit", function(on)
+    local _, humanoid = characterOf(localPlayer)
+    if humanoid and not on then humanoid.Sit = false end
+end)
+addToggle(trollTab, "Spin", "Spin", function(on)
+    local _, _, root = characterOf(localPlayer)
+    if root and not on then root.AssemblyAngularVelocity = Vector3.zero end
+end)
+addToggle(trollTab, "Fling everyone", "FlingAll")
+
+connect(RunService.Heartbeat, function()
+    if busy or flinging then return end
+    local _, humanoid, root = characterOf(localPlayer)
+    if not root then return end
+    if State.Spin then root.AssemblyAngularVelocity = Vector3.new(0, 25, 0) end
+    if not chosen then return end
+    local _, _, theirs = characterOf(chosen)
+    if not theirs then return end
+    if State.HeadSit then
+        humanoid.Sit = true
+        root.CFrame = theirs.CFrame * CFrame.new(0, 2.6, 0)
+        root.AssemblyLinearVelocity = Vector3.zero
+    elseif State.Orbit then
+        local angle = os.clock() * 3
+        local position = theirs.Position + Vector3.new(math.cos(angle) * 6, 0, math.sin(angle) * 6)
+        root.CFrame = CFrame.lookAt(position, theirs.Position)
+        root.AssemblyLinearVelocity = Vector3.zero
+    elseif State.Follow and (theirs.Position - root.Position).Magnitude > 5 then
+        root.CFrame = theirs.CFrame * CFrame.new(0, 0, 4)
+    end
+end)
+
+task.spawn(function()
+    while alive do
+        if State.FlingAll then
+            for _, player in ipairs(Players:GetPlayers()) do
+                if not alive or not State.FlingAll then break end
+                if player ~= localPlayer and characterOf(player) then
+                    fling(player)
+                    while alive and flinging do task.wait(0.1) end
+                end
+            end
+        end
+        task.wait(1)
     end
 end)
 
